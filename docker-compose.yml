@@ -104,6 +104,38 @@ services:
     networks:
       - ecosistema-network
 
+  spark-window-metrics:
+    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    depends_on:
+      spark-bronze-init:
+        condition: service_completed_successfully
+      spark-silver-events:
+        condition: service_started
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        until [ -d /opt/nexa/data/silver_events/_delta_log ]; do
+          echo 'Waiting for a committed event-level Silver Delta table'; sleep 1;
+        done;
+        exec /opt/spark/bin/spark-submit
+        --master local[2]
+        --packages io.delta:delta-spark_2.12:3.3.0
+        --conf spark.jars.ivy=/tmp/.ivy2
+        --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
+        --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+        /opt/spark/work-dir/window_metrics.py
+    volumes:
+      - type: bind
+        source: ./streaming/window_metrics.py
+        target: /opt/spark/work-dir/window_metrics.py
+        read_only: true
+      - type: bind
+        source: ./data
+        target: /opt/nexa/data
+    networks:
+      - ecosistema-network
+
   spark-bronze-init:
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     user: "0:0"
@@ -111,9 +143,9 @@ services:
       - /bin/sh
       - -c
       - |
-        mkdir -p /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events
-        chown 185:185 /opt/nexa/data /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/checkpoint /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events
-        chmod 0755 /opt/nexa/data /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/checkpoint /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events
+        mkdir -p /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/gold/windows /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events /opt/nexa/data/checkpoint/window_metrics
+        chown 185:185 /opt/nexa/data /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/gold /opt/nexa/data/gold/windows /opt/nexa/data/checkpoint /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events /opt/nexa/data/checkpoint/window_metrics
+        chmod 0755 /opt/nexa/data /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/gold /opt/nexa/data/gold/windows /opt/nexa/data/checkpoint /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events /opt/nexa/data/checkpoint/window_metrics
     volumes:
       - type: bind
         source: ./data

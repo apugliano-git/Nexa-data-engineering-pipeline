@@ -1,22 +1,23 @@
-# Nexa — Milestones 2 through 4
+# Nexa — Milestones 2 through 5
 
 ## Current verified state
 
 Milestones 1 and 2 are implemented. The historical Milestone 3 aggregate job
-is preserved, and Milestone 4 now adds a separate durable event-level Silver
-job with a durable quarantine table. The existing aggregate table and
-checkpoint are not migrated or replaced.
+is preserved. Milestone 4 adds durable event-level Silver and quarantine;
+Milestone 5 adds a separate resource-level window-metrics table sourced from
+H4. Existing aggregate tables and checkpoints are not migrated or replaced.
 
 At the September 18, 2026 pre-H4 audit, the worktree and origin/main matched.
 That audit preserved existing Bronze data and its checkpoint. H4 still does
 not migrate data or cut over the aggregate Silver table.
 
-Milestones 2 through 4 implement these paths:
+Milestones 2 through 5 implement these paths:
 
 ```text
 Ratchet → Redpanda → Spark Structured Streaming → Delta Lake Bronze
-                                                     ├→ historical aggregate Silver
-                                                     └→ event Silver and quarantine
+                                                     ├→ H3 historical aggregate Silver
+                                                     └→ H4 event Silver + quarantine
+                                                           └→ H5 resource-window metrics
 ```
 
 Nexa consumes the topic as an independent consumer. It stores one append-only
@@ -25,8 +26,8 @@ metadata needed for traceability. The historical H3 aggregate service reads
 Bronze as a separate streaming query and writes window aggregates after basic
 validation; it never changes Bronze. Its window state is bounded, but its
 checkpoint-scoped event-ID state is not durable business uniqueness. H4 adds a
-separate event-level Silver path below; it is the trusted event source for
-future metrics.
+separate event-level Silver path below; H5 reads its typed, validated,
+business-deduplicated events.
 
 ## Requirements
 
@@ -133,10 +134,12 @@ data/
 ├── silver/                  # Historical aggregate Delta table
 ├── silver_events/           # Durable event-level Silver Delta table
 ├── quarantine_events/       # Invalid/conflicting Bronze publications
+├── gold/windows/             # H5 resource-level window metrics
 └── checkpoint/
     ├── bronze/              # Bronze Spark checkpoint
     ├── silver/              # Historical aggregate checkpoint
-    └── silver_events/       # Event-level Silver checkpoint
+    ├── silver_events/       # Event-level Silver checkpoint
+    └── window_metrics/      # H5 metrics checkpoint
 ```
 
 `data/` is generated local state and is ignored by Git.
@@ -225,6 +228,69 @@ split snapshots, same-checkpoint recovery, failure propagation between the two
 writes, replay after both writes, and idempotent convergence. They do not
 demonstrate physical disk loss, sustained load, multiple partitions, or a
 complete HTTP-to-Bronze Ratchet path.
+
+## Run resource-level window metrics (H5)
+
+H5 reads only H4's committed `data/silver_events` Delta table. Start Bronze and
+event-level Silver; then start the metrics service:
+
+```bash
+docker compose up -d spark-bronze spark-silver-events
+docker compose up -d spark-window-metrics
+docker compose logs -f spark-window-metrics
+```
+
+H5 uses a live-only starting boundary. On its first start, it reads the
+current committed Silver version, stores the first version after that
+snapshot in `data/checkpoint/window_metrics.starting_version.json`, and starts
+there when that version exists. For example, if the current Silver version is
+10, H5 records version 11. Until version 11 exists, H5 waits without changing
+the saved boundary. Once it exists, H5 starts with exactly version 11; it does
+not replace the boundary with a new `latest` value. On restart, it reuses the
+stored boundary; the same checkpoint still restores source progress and
+unfinished window state. This prevents a failed first batch or a commit during
+startup from causing H5 to skip an event. The sidecar is part of the H5
+checkpoint state and must stay with it.
+If checkpoint state exists without the sidecar, H5 fails instead of silently
+choosing a new boundary. This is a live-only policy, not a historical
+backfill.
+
+H5 groups H4 events into five-minute UTC tumbling windows `[start, end)` by
+`resourceId`, using `occurredAt` as event time and a five-minute watermark.
+Rows are appended after their windows are finalized. With this one-input
+query, event-time progress from any resource can advance finalization for
+other resources. A quiet stream may leave a window open; waiting on the wall
+clock alone does not advance event time. A valid event that is too late for
+H5 remains in H4 Silver but does not change finalized metrics. Delta
+updates/deletes in the source are not silently skipped; the query uses the
+default failure behavior described in the [Delta streaming documentation](https://docs.delta.io/delta-streaming/).
+
+The output is the append-only Delta table `data/gold/windows`:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `window_start`, `window_end` | `TIMESTAMP` | UTC five-minute window boundaries |
+| `resource_id` | `STRING` | Ratchet resource |
+| `created_count` | `LONG` | `RESERVATION_HOLD_CREATED` events |
+| `confirmed_count` | `LONG` | `RESERVATION_CONFIRMED` events |
+| `released_count` | `LONG` | `RESERVATION_RELEASED` events |
+| `expired_count` | `LONG` | `RESERVATION_EXPIRED` events |
+| `rejected_count` | `LONG` | `RESERVATION_REJECTED` events |
+| `attempt_count` | `LONG` | Exact sum of created and rejected events |
+| `approx_distinct_holders` | `LONG` | Approximate distinct literal `holderRef` values among created and rejected events together |
+
+Lifecycle-only windows keep their lifecycle counts and have zero attempts and
+zero attempt holders. The holder estimate uses Spark's native approximate
+distinct aggregation with `rsd = 0.05`; this is an error parameter, not a
+guarantee that each result is within 5% of the exact count. All five event
+counts and `attempt_count` are exact. H5 does not calculate a success rate or
+add anomaly flags.
+
+Use one active H5 writer with `data/checkpoint/window_metrics`. Keep that
+checkpoint with the output table when restarting; do not reuse an H3 or H4
+checkpoint. The job logs native query progress for watermark, state, and rows
+dropped after the watermark. The Compose initializer creates the new paths
+with the existing non-root UID/GID `185` permissions.
 
 ## Historical Milestone 3 aggregate
 
@@ -400,18 +466,43 @@ docker run --rm -v "$PWD:/workspace:ro" \
   /workspace/streaming/test_silver_ingest_stream.py
 ```
 
-Also run `docker compose config --quiet` and `git diff --check`. The current
-verification covers contract cases, timestamp precision and retained-legacy
+H5's aggregation and streaming tests use temporary Delta tables and
+checkpoints; they do not touch `data/`:
+
+```bash
+docker run --rm -v "$PWD:/workspace:ro" \
+  apache/spark:3.5.8-scala2.12-java17-python3-ubuntu \
+  /opt/spark/bin/spark-submit --master local[2] \
+  /workspace/streaming/test_window_metrics.py
+
+docker run --rm -v "$PWD:/workspace:ro" \
+  apache/spark:3.5.8-scala2.12-java17-python3-ubuntu \
+  /opt/spark/bin/spark-submit --master local[2] \
+  --py-files /workspace/streaming/silver_ingest.py \
+  --packages io.delta:delta-spark_2.12:3.3.0 \
+  --conf spark.jars.ivy=/tmp/.ivy2 \
+  --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
+  --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog \
+  /workspace/streaming/test_window_metrics_stream.py
+```
+
+Also run `docker compose config --quiet` and `git diff --check`. H5 tests cover
+window boundaries, event counts, holder approximation, event-time ordering
+and lateness, the exact saved startup boundary and its race, quiet windows,
+checkpoint recovery, source changes, and duplicate H4 publications. Existing
+regressions cover contract cases, timestamp precision and retained-legacy
 canonical compatibility, duplicates, conflicts, equivalent JSON, old events,
-split snapshots, retries after partial output, restart with the same
-checkpoint, and committed-source readiness. It uses temporary Delta
-directories and does not modify the real `data/` tables.
+split snapshots, retries
+after partial output, restart with the same checkpoint, and committed-source
+readiness. Tests use temporary Delta directories and do not modify the real
+`data/` tables.
 
 The new service keeps the image's non-root Spark user. Verify the effective
 UID on a fresh local setup with:
 
 ```bash
 docker compose run --rm --no-deps --entrypoint id spark-silver-events -u
+docker compose run --rm --no-deps --entrypoint id spark-window-metrics -u
 ```
 
 The expected UID is `185`.
@@ -419,6 +510,6 @@ The expected UID is `185`.
 Milestones 2 and 3 include the continuous Kafka-to-Delta Bronze path, the
 historical aggregate experiment, persistent storage, checkpoint recovery,
 bounded event-time aggregation, and the Milestone 1 smoke test. Milestone 4
-adds event-level Silver and quarantine. None of these milestones include
-deterministic anomaly detection, Gold/DuckDB, LLM features, FastAPI, Cypher,
-or changes to Ratchet.
+adds event-level Silver and quarantine; Milestone 5 adds resource-level
+window metrics. These milestones do not include anomaly detection, DuckDB,
+LLM features, FastAPI, Cypher, or changes to Ratchet.
