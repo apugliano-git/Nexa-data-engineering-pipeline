@@ -580,7 +580,7 @@ Milestone 3 was committed in 7f77e5e. The audit corrections were committed in
 bb6a6ee. The earlier statement that the Milestone 3 changes were still
 uncommitted was stale and has been corrected by this log.
 
-## 17. Current verified repository state
+## 17. Repository audit on September 18, 2026
 
 This section records the documentation audit performed on September 18, 2026.
 
@@ -598,6 +598,105 @@ This section records the documentation audit performed on September 18, 2026.
 - No data migration, checkpoint reset, commit, or push was performed during
   this documentation pass.
 
-The next learning milestone is event-level Silver quality: validation,
+At that point, the next learning milestone was event-level Silver quality: validation,
 business deduplication, conflict handling, quarantine, idempotent retries, and
-recovery. Metrics, watermarks, and anomaly detection remain later work.
+recovery. Metrics, watermarks, and anomaly detection were later work.
+
+## 18. Local v1 closeout on November 20, 2026
+
+The user delegated implementation and routine decisions, requested Spanish chat
+updates, and ended the step-by-step learning workflow. Updates should accompany
+substantial results and security/load reviews. This records their stated
+preference rather than attributing technical explanations to them.
+
+Repository inspection found H4 implemented in 204d566, legacy timestamp
+compatibility fixed in e164103, and H5 implemented in f7f74b8. The September audit
+above and the private roadmap predated those commits. The starting worktree was
+clean. Existing Bronze data and its checkpoint were preserved.
+
+H6/H7 use a finite Spark SQL report over the H5 Delta table. Reusing Spark was
+the implementation choice described in the chat roadmap. The report exposes
+the resource/window metrics, rule ID, thresholds, rejection rate, and flag.
+`availability_pressure_v1` requires at least 20 attempts and at least 50%
+insufficient-availability rejections. Zero attempts produce a null rate and false
+flag. Decimal count comparison keeps the boolean exact at signed-long limits;
+the displayed rate is a double. Thresholds remain uncalibrated demo values.
+
+The Compose report command uses a read-only metrics mount, the default non-root
+Spark user, disabled Spark UI, and no published ports. It scans the retained
+metrics history and exits. Each invocation reads the latest committed snapshot.
+The v1 scope ends at this local report.
+
+The report test first failed because the module did not exist, then passed
+against temporary Delta tables. It covers zero attempts, both thresholds, long
+integer limits, empty tables, later commits, source history/schema preservation,
+and JSON output including nulls. Compose validation and diff whitespace checks
+also passed. The earlier Spark smoke test, Silver contract checks, and H5 batch
+metrics tests passed in this session.
+
+Ratchet's existing isolated HTTP demo passed with 16 real Cypher identities.
+Its 32-request contention check produced 8 admitted holds, 17 insufficient-stock
+rejections, and 7 contention-exhausted responses. It also passed its ownership,
+tampered-token, internal-access, Redis-down expiry, lost-response, database
+lock/rollback, restore, and broker/process-restart checks. Nexa reused a built
+Cypher artifact from a local image and the existing Ratchet JARs. Demo secrets
+and logs stayed in a private temporary directory outside Git.
+
+All nine existing H5 streaming checks passed, including same-checkpoint recovery,
+first-batch failure, downtime before the first successful batch, startup races,
+quiet windows, out-of-order input, late drops, non-append source failure, and H4
+duplicate publications. The first full-pipeline invocation omitted `--py-files`;
+the worker import error was corrected in the verification command, matching the
+existing Compose service's module distribution.
+
+A fresh reviewer inspected the complete change and found one issue in the new
+integration tests. Their temporary-directory contexts deleted source tables
+before active streams stopped. The failing run showed missing Delta files after
+its success marker. The tests now use an exit stack to stop streams before path
+cleanup and print success after orderly shutdown. Both final reruns exited
+successfully, with no post-success streaming errors.
+
+The final three-partition check processed 514 Kafka publications into 502 Silver
+events, two quarantine records, and two finalized resource windows. It preserved
+open-window state across a clean stream restart with the same checkpoints and
+kept duplicate publications out of the counts. The measured finite run took
+113.471 seconds including stream setup and shutdown, excluding dependency
+resolution. Spark was capped at two CPUs and 2 GiB, and the broker at one CPU
+and 768 MiB. Observed samples stayed below those memory limits. This run is a
+correctness/recovery check rather than a sustained throughput measurement.
+
+The HTTP-origin check consumed all 30 retained Ratchet publications, accepted all
+30 with no quarantine, and verified four finalized resource windows against a
+batch reference. The observed types were CREATED, CONFIRMED, EXPIRED, and
+REJECTED. The existing Silver/H5 batch checks cover RELEASED separately. The HTTP
+check uses an explicit synthetic clock record only in temporary Silver to close
+the windows. That clock record does not contribute to the compared report.
+
+The real Compose report command also exited successfully against a synthetic
+Delta table mounted read-only from temporary storage. Runtime inspection showed
+user `spark`, no published ports, and both bind mounts read-only. Its 20-attempt,
+10-rejection row produced rate 0.5 and flag true. A separate missing-table
+invocation failed at bind validation without creating a metrics directory.
+
+All verification data and checkpoints used temporary storage. The personal
+Bronze table and checkpoint were preserved. The Spark SQL approach adds no
+dependency. The private project plan was left as historical planning. Retained
+event IDs, Delta history, and the report's full-history scan remain growth
+limits. Sustained capacity, disk-loss recovery, and production threshold
+calibration remain unmeasured. After reviewing the verified result, the user
+authorized a commit following the project's historical `feat:` convention.
+
+### Copy-paste review prompt
+
+```text
+Review Nexa's complete closeout change relative to f7f74b8, including
+streaming/gold_report.py and the three new test scripts. Check the fixed 20-attempt,
+50%-rejection rule, exact decimal flag comparison, zero-attempt null rate, Delta
+snapshot refresh, read-only Compose mount, and non-root/no-published-port runtime.
+Review checkpoint reuse, three-partition duplicate/conflict handling, stream
+shutdown before temporary-path cleanup, and the explicit synthetic clock used
+only in temporary Silver for HTTP-event window closure. Compare README and
+bitacora claims with executed verification results. Report actionable bugs and
+security/load limits with file/line evidence. Preserve real data/checkpoints
+and the private plan. Do not commit or push.
+```

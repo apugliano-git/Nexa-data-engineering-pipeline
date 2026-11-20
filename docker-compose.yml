@@ -136,6 +136,37 @@ services:
     networks:
       - ecosistema-network
 
+  spark-gold-report:
+    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    profiles: [report]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[2]
+      - --packages
+      - io.delta:delta-spark_2.12:3.3.0
+      - --conf
+      - spark.jars.ivy=/tmp/.ivy2
+      - --conf
+      - spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
+      - --conf
+      - spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+      - --conf
+      - spark.ui.enabled=false
+      - /opt/spark/work-dir/gold_report.py
+    volumes:
+      - type: bind
+        source: ./streaming/gold_report.py
+        target: /opt/spark/work-dir/gold_report.py
+        read_only: true
+      - type: bind
+        source: ./data/gold/windows
+        target: /opt/nexa/data/gold/windows
+        read_only: true
+        bind:
+          create_host_path: false
+    network_mode: bridge
+
   spark-bronze-init:
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     user: "0:0"

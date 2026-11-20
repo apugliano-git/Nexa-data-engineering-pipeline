@@ -1,4 +1,4 @@
-# Nexa — Milestones 2 through 5
+# Nexa — Local reservation analytics
 
 ## Current verified state
 
@@ -6,6 +6,8 @@ Milestones 1 and 2 are implemented. The historical Milestone 3 aggregate job
 is preserved. Milestone 4 adds durable event-level Silver and quarantine;
 Milestone 5 adds a separate resource-level window-metrics table sourced from
 H4. Existing aggregate tables and checkpoints are not migrated or replaced.
+Milestones 6 and 7 add a read-only Spark SQL report and the deterministic
+`availability_pressure_v1` rule over finalized H5 windows.
 
 At the September 18, 2026 pre-H4 audit, the worktree and origin/main matched.
 That audit preserved existing Bronze data and its checkpoint. H4 still does
@@ -18,6 +20,7 @@ Ratchet → Redpanda → Spark Structured Streaming → Delta Lake Bronze
                                                      ├→ H3 historical aggregate Silver
                                                      └→ H4 event Silver + quarantine
                                                            └→ H5 resource-window metrics
+                                                                 └→ SQL pressure report
 ```
 
 Nexa consumes the topic as an independent consumer. It stores one append-only
@@ -292,6 +295,39 @@ checkpoint. The job logs native query progress for watermark, state, and rows
 dropped after the watermark. The Compose initializer creates the new paths
 with the existing non-root UID/GID `185` permissions.
 
+## Read the availability-pressure report
+
+After H5 has written a committed metrics table, run:
+
+```bash
+docker compose run --rm -T --no-deps spark-gold-report
+```
+
+The command prints one JSON object per finalized resource/window after Spark's
+startup messages. Each invocation reads the current Delta snapshot. It includes
+the H5 metrics, `rule_id`, `min_attempts` (20), `min_rejection_rate` (0.5),
+`rejection_rate`, and `availability_pressure`. The flag is true when there are
+at least 20 attempts and at least half were rejected. Attempts are created holds
+plus insufficient-availability rejections. With zero attempts the rate is null
+and the flag is false. This is a fixed demo threshold, with no production
+calibration or claim of fraud or causality.
+
+The flag compares integer counts using decimal arithmetic, avoiding overflow and
+floating-point rounding at the threshold. The displayed rate uses a double.
+The command sorts by window start and resource, scans the finalized metrics
+history, and exits. Its memory and runtime therefore depend on retained history.
+It uses the existing Spark 3.5.8 / Delta 3.3.0 stack, with no separate SQL database.
+Spark SQL and Delta batch reads are documented in the
+[Spark guide](https://spark.apache.org/docs/3.5.8/sql-programming-guide.html) and
+[Delta 3.3.0 source documentation](https://github.com/delta-io/delta/blob/v3.3.0/docs/source/delta-batch.md).
+
+The report service mounts only `data/gold/windows`, read-only, runs as the
+image's Spark user, disables Spark UI, and publishes no ports. It uses the
+default Docker bridge to resolve the pinned Maven dependencies at startup.
+It fails if the metrics directory or committed Delta table is missing. An empty
+committed table produces no report rows. The `report` profile keeps this finite
+command out of normal `docker compose up` startup.
+
 ## Historical Milestone 3 aggregate
 
 Start Bronze first. Silver waits for the Bronze Delta log before starting, so
@@ -511,5 +547,92 @@ Milestones 2 and 3 include the continuous Kafka-to-Delta Bronze path, the
 historical aggregate experiment, persistent storage, checkpoint recovery,
 bounded event-time aggregation, and the Milestone 1 smoke test. Milestone 4
 adds event-level Silver and quarantine; Milestone 5 adds resource-level
-window metrics. These milestones do not include anomaly detection, DuckDB,
-LLM features, FastAPI, Cypher, or changes to Ratchet.
+window metrics. The report adds one deterministic availability-pressure signal.
+The v1 scope ends at the local SQL report.
+
+## Finite closeout checks
+
+The report test covers both rule thresholds, zero attempts, signed-long limits,
+empty tables, later Delta commits, source preservation, and the JSON command.
+The full pipeline test uses 514 Kafka records across three partitions, including
+ten duplicate publications, one invalid JSON publication, and one conflicting
+event ID. It verifies 502 accepted events, two quarantine records, two finalized
+resource windows, and recovery using the same checkpoints.
+
+Run these checks from the Nexa repository. The broker below is disposable and
+publishes no host ports. Use a fresh broker for each campaign:
+
+```bash
+docker network create nexa-verification
+docker run -d --name nexa-verification-broker --network nexa-verification \
+  --cpus 1 --memory 768m \
+  docker.redpanda.com/redpandadata/redpanda:v24.2.7 \
+  redpanda start --smp 1 --memory 512M --reserve-memory 0M --overprovisioned \
+  --kafka-addr PLAINTEXT://0.0.0.0:9092 \
+  --advertise-kafka-addr PLAINTEXT://nexa-verification-broker:9092
+docker exec nexa-verification-broker rpk cluster info
+docker exec nexa-verification-broker rpk topic create reservation.events.v1 \
+  --partitions 3 --replicas 1
+
+nexa_check() {
+  docker run --rm --network nexa-verification --cpus 2 --memory 2g \
+    -v "$PWD:/workspace:ro" \
+    apache/spark:3.5.8-scala2.12-java17-python3-ubuntu \
+    /opt/spark/bin/spark-submit --master 'local[2]' \
+    --driver-java-options=-XX:ActiveProcessorCount=2 \
+    --py-files /workspace/streaming/silver_ingest.py \
+    --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8,io.delta:delta-spark_2.12:3.3.0 \
+    --conf spark.jars.ivy=/tmp/.ivy2 --conf spark.ui.enabled=false \
+    --conf spark.databricks.delta.snapshotPartitions=2 \
+    --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
+    --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog \
+    "$@"
+}
+nexa_check /workspace/streaming/test_gold_report.py
+nexa_check /workspace/streaming/test_pipeline.py nexa-verification-broker:9092
+nexa_check /workspace/streaming/test_window_metrics_stream.py
+```
+
+Successful checks print `NEXA_GOLD_REPORT_TESTS_OK`, `NEXA_PIPELINE_TEST_OK`,
+and `NEXA_WINDOW_METRICS_STREAM_TESTS_OK`. If the broker is still starting,
+repeat `rpk cluster info` before creating the topic. The Spark checks use
+temporary paths inside their disposable containers. The snapshot partition
+setting above only speeds up the small verification tables.
+
+For HTTP-origin events, first run Ratchet's existing isolated demo as documented
+in its `load-tests/README.md`, using a locally built Cypher JAR and a new output
+directory. Its `report.json` identifies the retained synthetic `broker_volume`.
+After the demo exits, attach that volume to a temporary broker on the verification
+network, with no host ports:
+
+```bash
+docker run -d --name nexa-ratchet-verification --network nexa-verification \
+  --cpus 1 --memory 768m \
+  -v "${NEXA_DEMO_BROKER_VOLUME:?Set the synthetic broker volume from report.json}:/var/lib/redpanda/data" \
+  docker.redpanda.com/redpandadata/redpanda:v24.2.7 \
+  redpanda start --smp 1 --memory 512M --reserve-memory 0M --overprovisioned \
+  --kafka-addr PLAINTEXT://0.0.0.0:9092 \
+  --advertise-kafka-addr PLAINTEXT://nexa-ratchet-verification:9092
+docker exec nexa-ratchet-verification rpk cluster info
+nexa_check /workspace/streaming/test_ratchet_pipeline.py nexa-ratchet-verification:9092
+```
+
+Set `NEXA_DEMO_BROKER_VOLUME` to that exact synthetic volume before running the
+command. This test deliberately consumes the isolated demo topic from its
+earliest retained offset. It preserves the HTTP payloads and original Kafka
+coordinates, validates the observed event types, and compares finalized streaming
+metrics with a batch reference. A synthetic clock record is inserted only into
+temporary Silver to advance the watermark and close all HTTP windows. The
+clock window stays open and is excluded from the compared report. Success
+prints `NEXA_RATCHET_PIPELINE_TEST_OK`.
+
+When finished, remove only the verification containers and network:
+
+```bash
+docker rm -f nexa-verification-broker nexa-ratchet-verification
+docker network rm nexa-verification
+```
+
+These are finite correctness and recovery checks. Their record count and CPU/RAM
+caps do not establish sustained throughput, a maximum supported load, or disk-loss
+recovery. Retained Silver IDs and Delta history continue to grow with input.
