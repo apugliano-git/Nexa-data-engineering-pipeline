@@ -29,7 +29,8 @@ def test_compose_runtime():
     report_mounts = services["spark-gold-report"]["volumes"]
     assert all(mount["read_only"] for mount in report_mounts)
     metrics = next(mount for mount in report_mounts if mount["target"].endswith("/windows"))
-    assert metrics["bind"]["create_host_path"] is False
+    # Older Compose versions omit false bind options from the rendered JSON.
+    assert metrics["bind"].get("create_host_path", False) is False
 
 
 def test_verification_rejects_unsupported_checks_before_setup():
