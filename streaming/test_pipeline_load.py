@@ -15,6 +15,7 @@ from pyspark.sql import SparkSession
 from bronze_ingest import to_bronze
 from gold_report import read_report
 from silver_ingest import start_event_silver_query
+from test_pipeline import require_test_broker
 from window_metrics import _resolve_starting_version, start_window_metrics_query
 
 
@@ -27,6 +28,7 @@ REJECTED = "RESERVATION_REJECTED"
 
 
 def test_pipeline_load(broker):
+    require_test_broker(broker)
     spark = (
         SparkSession.builder.master("local[2]")
         .appName("nexa-fixed-rate-check")
@@ -85,6 +87,8 @@ def test_pipeline_load(broker):
             bronze.processAllAvailable()
             publish(publication(5000, base - timedelta(minutes=10)))
             bronze.processAllAvailable()
+            initial_offsets = bronze.lastProgress["sources"][0]["endOffset"]
+            initial_offset_total = sum(initial_offsets[TOPIC].values())
             silver = start_event_silver_query(
                 spark, bronze_path, silver_path, quarantine_path, root + "/checkpoint/silver")
             streams.callback(silver.stop)
@@ -121,8 +125,8 @@ def test_pipeline_load(broker):
                     progress = bronze.lastProgress
                     offsets = progress["sources"][0].get("endOffset") if progress else None
                     if offsets:
-                        consumed = sum(offsets[TOPIC].values())
-                        lag_samples.append(index + 2 - consumed)
+                        consumed = sum(offsets[TOPIC].values()) - initial_offset_total
+                        lag_samples.append(index + 1 - consumed)
             time.sleep(max(0, started + DURATION_SECONDS - time.monotonic()))
             publish_seconds = time.monotonic() - started
             assert publish_seconds <= DURATION_SECONDS * 1.1, "Publisher missed its target rate"
@@ -143,8 +147,11 @@ def test_pipeline_load(broker):
             bronze.processAllAvailable()
             silver.processAllAvailable()
             metrics.processAllAvailable()
-            result = {row.resource_id: row for row in read_report(spark, metrics_path).collect()}
             resources = {resource for resource, _ in counts}
+            report_rows = read_report(spark, metrics_path).collect()
+            assert len(report_rows) == len(resources)
+            assert all(row.window_start == base for row in report_rows)
+            result = {row.resource_id: row for row in report_rows}
             assert set(result) == resources
             for resource, row in result.items():
                 created = counts[(resource, CREATED)]

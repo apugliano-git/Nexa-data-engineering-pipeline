@@ -72,6 +72,18 @@ def test_preserves_raw_input_and_source_coordinates():
 def test_rejects_malformed_json_and_non_object_json():
     assert validate("not-json")["validation_error"] == "invalid_json"
     assert validate("[1, 2]")["validation_error"] == "json_not_object"
+    assert validate('{"extra":"\ud800"}')["validation_error"] == "invalid_raw_value_unicode"
+
+
+def test_quarantines_json_beyond_the_decoder_recursion_limit():
+    raw = json.dumps(event("RESERVATION_CONFIRMED", {"holdId": HOLD_ID}))
+    raw = raw[:-1] + ',"extra":' + "[" * 10000 + "0" + "]" * 10000 + "}"
+
+    result = validate(raw)
+
+    assert result["valid"] is False
+    assert result["validation_error"] == "invalid_json"
+    assert result["value"] == raw
 
 
 def test_rejects_missing_null_and_wrong_scalar_types():
@@ -110,6 +122,19 @@ def test_accepts_holder_ref_as_nonempty_non_uuid_string():
     result = validate(event("RESERVATION_CONFIRMED", {"holdId": HOLD_ID}, holderRef="user-123"))
 
     assert result["valid"] is True
+
+
+def test_rejects_unpaired_surrogates_without_rejecting_unicode_holders():
+    for holder in ("\ud800", "\udfff"):
+        result = validate(event("RESERVATION_CONFIRMED", {"holdId": HOLD_ID}, holderRef=holder))
+        assert result["valid"] is False
+        assert result["validation_error"] == "invalid_holder_ref_unicode"
+
+    for holder in ("customer-😀", "customer-\ufffd"):
+        result = validate(event("RESERVATION_CONFIRMED", {"holdId": HOLD_ID}, holderRef=holder))
+        assert result["valid"] is True
+        assert result["holderRef"] == holder
+        assert json.loads(result["canonical_json"])["holderRef"] == holder
 
 
 def test_requires_explicit_utc_timestamps():
@@ -194,6 +219,33 @@ def test_accepts_java_instant_precision_for_all_contract_timestamps():
     )
     assert '"occurredAt":"2026-09-20T12:00:00Z"' in whole["canonical_json"]
     assert ".123456789Z" in precise["canonical_json"]
+
+
+def test_canonical_nanosecond_timestamps_keep_four_digit_early_years():
+    for year in ("0001", "0999", "1000"):
+        occurred_at = f"{year}-01-01T00:00:00.000000001Z"
+        expires_at = f"{year}-01-01T00:15:00.123456789Z"
+        result = validate(
+            event(
+                "RESERVATION_HOLD_CREATED",
+                {"holdId": HOLD_ID, "expiresAt": expires_at},
+                occurredAt=occurred_at,
+            )
+        )
+
+        assert result["valid"] is True
+        canonical = json.loads(result["canonical_json"])
+        assert canonical["occurredAt"] == occurred_at
+        assert canonical["payload"]["expiresAt"] == expires_at
+
+
+def test_future_validation_accepts_maximum_representable_kafka_timestamp():
+    result = validate(
+        event("RESERVATION_CONFIRMED", {"holdId": HOLD_ID}),
+        timestamp=datetime.max.replace(tzinfo=timezone.utc),
+    )
+
+    assert result["valid"] is True
 
 
 def test_applies_future_boundary_with_nanosecond_precision():

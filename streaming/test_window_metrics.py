@@ -1,7 +1,17 @@
 from datetime import datetime
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
 
 from pyspark.sql import Row, SparkSession
-from window_metrics import aggregate_window_metrics
+from window_metrics import (
+    _read_starting_version,
+    _wait_for_starting_version,
+    _write_starting_version,
+    aggregate_window_metrics,
+)
 
 
 CREATED = "RESERVATION_HOLD_CREATED"
@@ -29,6 +39,57 @@ def event(event_type, occurred_at, resource_id, holder_ref):
         resourceId=resource_id,
         holderRef=holder_ref,
     )
+
+
+def test_starting_version_sidecar_rejects_nonobject_json():
+    with TemporaryDirectory() as root:
+        path = Path(root) / "starting_version.json"
+        for payload in (None, [], "sidecar", 42, True):
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with TestCase().assertRaisesRegex(RuntimeError, "Invalid H5 starting-version sidecar"):
+                _read_starting_version(str(path), "/silver")
+
+
+def test_starting_version_cannot_wait_beyond_the_next_source_commit():
+    with patch("window_metrics._resolve_starting_version", return_value=10), patch(
+        "window_metrics._latest_version", return_value=1
+    ), patch("window_metrics.time.sleep", side_effect=AssertionError("unexpected wait")), patch(
+        "window_metrics.logger.info"
+    ) as ready:
+        with TestCase().assertRaisesRegex(RuntimeError, "ahead of the source"):
+            _wait_for_starting_version(None, "/silver", "/checkpoint")
+        ready.assert_not_called()
+
+
+def test_starting_version_sidecar_rejects_invalid_encoding():
+    with TemporaryDirectory() as root:
+        path = Path(root) / "starting_version.json"
+        path.write_bytes(b"\xff")
+        with TestCase().assertRaisesRegex(RuntimeError, "Cannot read H5 starting-version sidecar"):
+            _read_starting_version(str(path), "/silver")
+
+
+def test_starting_version_sidecar_validates_version_and_preserves_legacy_format():
+    with TemporaryDirectory() as root:
+        path = Path(root) / "starting_version.json"
+        invalid_payloads = [
+            {},
+            {"silver_path": "/other", "starting_version": 1},
+        ] + [
+            {"silver_path": "/silver", "starting_version": version}
+            for version in (None, False, -1, 1.5, "1", 2**63, 2**100)
+        ]
+        for payload in invalid_payloads:
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with TestCase().assertRaisesRegex(RuntimeError, "Invalid H5 starting-version sidecar"):
+                _read_starting_version(str(path), "/silver")
+
+        for version in (0, 1, 2**63 - 1):
+            _write_starting_version(str(path), "/silver", version)
+            assert json.loads(path.read_text(encoding="utf-8")) == {
+                "silver_path": "/silver", "starting_version": version,
+            }
+            assert _read_starting_version(str(path), "/silver") == version
 
 
 def test_metrics_count_each_event_type_per_resource_and_window():
@@ -134,6 +195,10 @@ def test_attempt_holder_estimate_tracks_combined_population_near_exact_reference
 
 
 if __name__ == "__main__":
+    test_starting_version_cannot_wait_beyond_the_next_source_commit()
+    test_starting_version_sidecar_rejects_nonobject_json()
+    test_starting_version_sidecar_rejects_invalid_encoding()
+    test_starting_version_sidecar_validates_version_and_preserves_legacy_format()
     test_metrics_count_each_event_type_per_resource_and_window()
     test_attempt_holder_estimate_tracks_combined_population_near_exact_reference()
     print("NEXA_WINDOW_METRICS_TESTS_OK")

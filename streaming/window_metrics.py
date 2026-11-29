@@ -52,14 +52,18 @@ def _read_starting_version(path: str, silver_path: str) -> int:
     try:
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Cannot read H5 starting-version sidecar {path}") from exc
+
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"Invalid H5 starting-version sidecar {path}")
 
     starting_version = payload.get("starting_version")
     if payload.get("silver_path") != silver_path or (
         isinstance(starting_version, bool)
         or not isinstance(starting_version, int)
         or starting_version < 0
+        or starting_version > 2**63 - 1
     ):
         raise RuntimeError(f"Invalid H5 starting-version sidecar {path}")
     return starting_version
@@ -132,13 +136,22 @@ def _wait_for_starting_version(
         silver_path,
         checkpoint_path,
     )
-    while _latest_version(spark, silver_path) < starting_version:
+    latest_version = _latest_version(spark, silver_path)
+    if starting_version > latest_version + 1:
+        raise RuntimeError("Saved H5 starting version is ahead of the source; restore paired state")
+    logger.info(
+        "NEXA_WINDOW_BOUNDARY_READY starting_version=%s checkpoint=%s",
+        starting_version,
+        checkpoint_path,
+    )
+    while latest_version < starting_version:
         logger.info(
             "Waiting for H5 live-only starting version %s at %s",
             starting_version,
             silver_path,
         )
         time.sleep(1)
+        latest_version = _latest_version(spark, silver_path)
     return starting_version
 
 

@@ -1,10 +1,17 @@
 services:
   spark-smoke-test:
+    profiles: [test]
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     command:
       - /opt/spark/bin/spark-submit
       - --master
       - local[2]
+      - --conf
+      - spark.ui.enabled=false
+      - --conf
+      - spark.driver.bindAddress=127.0.0.1
+      - --conf
+      - spark.driver.host=127.0.0.1
       - /opt/spark/work-dir/smoke_test.py
     volumes:
       - type: bind
@@ -23,6 +30,14 @@ services:
       - /opt/spark/bin/spark-submit
       - --master
       - local[2]
+      - --conf
+      - spark.ui.enabled=false
+      - --conf
+      - spark.driver.bindAddress=127.0.0.1
+      - --conf
+      - spark.driver.host=127.0.0.1
+      - --conf
+      - spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
       - --packages
       - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8,io.delta:delta-spark_2.12:3.3.0
       - --conf
@@ -44,6 +59,7 @@ services:
       - ecosistema-network
 
   spark-silver:
+    profiles: [legacy]
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     depends_on:
       spark-bronze-init:
@@ -57,6 +73,10 @@ services:
         done;
         exec /opt/spark/bin/spark-submit
         --master local[2]
+        --conf spark.ui.enabled=false
+        --conf spark.driver.bindAddress=127.0.0.1
+        --conf spark.driver.host=127.0.0.1
+        --conf spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
         --packages io.delta:delta-spark_2.12:3.3.0
         --conf spark.jars.ivy=/tmp/.ivy2
         --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
@@ -82,8 +102,16 @@ services:
       - /opt/spark/bin/spark-submit
       - --master
       - local[2]
+      - --conf
+      - spark.ui.enabled=false
+      - --conf
+      - spark.driver.bindAddress=127.0.0.1
+      - --conf
+      - spark.driver.host=127.0.0.1
       - --py-files
       - /opt/spark/work-dir/silver_ingest.py
+      - --conf
+      - spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
       - --packages
       - io.delta:delta-spark_2.12:3.3.0
       - --conf
@@ -120,6 +148,10 @@ services:
         done;
         exec /opt/spark/bin/spark-submit
         --master local[2]
+        --conf spark.ui.enabled=false
+        --conf spark.driver.bindAddress=127.0.0.1
+        --conf spark.driver.host=127.0.0.1
+        --conf spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
         --packages io.delta:delta-spark_2.12:3.3.0
         --conf spark.jars.ivy=/tmp/.ivy2
         --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
@@ -143,6 +175,12 @@ services:
       - /opt/spark/bin/spark-submit
       - --master
       - local[2]
+      - --conf
+      - spark.ui.enabled=false
+      - --conf
+      - spark.driver.bindAddress=127.0.0.1
+      - --conf
+      - spark.driver.host=127.0.0.1
       - --packages
       - io.delta:delta-spark_2.12:3.3.0
       - --conf
@@ -151,8 +189,6 @@ services:
       - spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
       - --conf
       - spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
-      - --conf
-      - spark.ui.enabled=false
       - /opt/spark/work-dir/gold_report.py
     volumes:
       - type: bind
@@ -169,6 +205,7 @@ services:
 
   spark-bronze-init:
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    network_mode: none
     user: "0:0"
     command:
       - /bin/sh

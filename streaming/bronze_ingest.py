@@ -57,6 +57,10 @@ def main() -> None:
             .option("checkpointLocation", CHECKPOINT_PATH)
             .start(BRONZE_PATH)
         )
+        while query.lastProgress is None:
+            if query.awaitTermination(1):
+                return
+        logger.info("NEXA_BRONZE_SOURCE_READY checkpoint=%s", CHECKPOINT_PATH)
         query.awaitTermination()
     except Exception:
         logger.exception("Bronze ingestion stopped with an error")

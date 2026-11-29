@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from pyspark.sql import Row, SparkSession
-from pyspark.sql.functions import col, lit, when
+from pyspark.sql.functions import col, expr, lit, when
 from pyspark.sql.types import (
     IntegerType,
     LongType,
@@ -451,6 +451,164 @@ def test_oversized_integer_is_quarantined_with_raw_input():
             assert quarantine[0].value == value
             assert quarantine[0].offset == 71
             assert quarantine[0].quarantine_reason == "available_units_out_of_range"
+        finally:
+            spark.stop()
+
+
+def test_ancient_timestamps_survive_delta_writes_and_restart():
+    spark = spark_session()
+    with TemporaryDirectory() as root:
+        bronze_path = f"{root}/bronze"
+        silver_path = f"{root}/silver"
+        quarantine_path = f"{root}/quarantine"
+        values = [
+            event(EVENT_1, "RESERVATION_HOLD_CREATED", "0001-01-01T00:00:00.123456789Z",
+                  {"holdId": HOLD_ID, "expiresAt": "0001-01-01T00:15:00Z"}),
+            event(EVENT_2, "RESERVATION_CONFIRMED", "1750-01-01T00:00:00Z", {"holdId": HOLD_ID}),
+            "not-json",
+        ]
+        try:
+            batch = bronze_df(spark, values).withColumn("timestamp", lit(datetime(1750, 1, 1)))
+            batch.write.format("delta").save(bronze_path)
+            for _ in range(2):
+                query = start_event_silver_query(
+                    spark, bronze_path, silver_path, quarantine_path, f"{root}/checkpoint"
+                )
+                try:
+                    query.processAllAvailable()
+                    assert query.exception() is None
+                finally:
+                    query.stop()
+                silver = read_delta(spark, silver_path)
+                assert silver.schema["occurredAt"].dataType == TimestampType()
+                assert silver.schema["expiresAt"].dataType == TimestampType()
+                # PySpark's naive datetime conversion can fail at the first instant of year 1.
+                rows = silver.orderBy("offset").select(
+                    col("occurredAt").cast("string").alias("occurredAt"),
+                    col("expiresAt").cast("string").alias("expiresAt"),
+                    "canonical_json",
+                    "timestamp",
+                ).collect()
+                assert len(rows) == 2
+                assert rows[0].occurredAt == "0001-01-01 00:00:00.123456"
+                assert rows[0].expiresAt == "0001-01-01 00:15:00"
+                assert "0001-01-01T00:00:00.123456789Z" in rows[0].canonical_json
+                assert rows[1].occurredAt == "1750-01-01 00:00:00"
+                assert all(row.timestamp == datetime(1750, 1, 1) for row in rows)
+                quarantine = read_delta(spark, quarantine_path).collect()
+                assert len(quarantine) == 1
+                assert quarantine[0].timestamp == datetime(1750, 1, 1)
+                assert quarantine[0].value == "not-json"
+        finally:
+            spark.stop()
+
+
+def test_poison_json_and_unicode_quarantine_without_blocking_restart():
+    spark = spark_session()
+    with TemporaryDirectory() as root:
+        bronze_path = f"{root}/bronze"
+        silver_path = f"{root}/silver_events"
+        quarantine_path = f"{root}/quarantine_events"
+        checkpoint_path = f"{root}/checkpoint"
+        normal = event(
+            EVENT_1, "RESERVATION_CONFIRMED", "2026-09-20T12:00:00Z", {"holdId": HOLD_ID}
+        )
+        deep = normal[:-1] + ',"extra":' + "[" * 10000 + "0" + "]" * 10000 + "}"
+        values = [deep]
+        for holder in ("customer-\ud800", "customer-\udfff", "customer-😀", "customer-\ufffd"):
+            publication = json.loads(event(
+                EVENT_2 if holder == "customer-😀" else EVENT_3,
+                "RESERVATION_CONFIRMED", "2026-09-20T12:00:00Z", {"holdId": HOLD_ID},
+            ))
+            publication["holderRef"] = holder
+            values.append(json.dumps(publication))
+        values.append(normal)
+        invalid_utf8 = normal.encode("utf-8").replace(b"customer-42", b"customer-\xff")
+        values.append("placeholder for invalid UTF-8")
+        try:
+            batch = bronze_df(spark, values, offsets=[101, 102, 103, 104, 105, 106, 107])
+            batch = batch.withColumn(
+                "value",
+                when(col("offset") == 107, expr(f"unhex('{invalid_utf8.hex()}')").cast("string"))
+                .otherwise(col("value")),
+            )
+            batch = batch.withColumn(
+                "timestamp",
+                when(col("offset") == 106, lit(datetime(9999, 12, 31, 23, 59, 59)))
+                .otherwise(col("timestamp")),
+            )
+            batch.write.format("delta").save(bronze_path)
+
+            for _ in range(2):
+                query = start_event_silver_query(
+                    spark, bronze_path, silver_path, quarantine_path, checkpoint_path
+                )
+                try:
+                    query.processAllAvailable()
+                    assert query.exception() is None
+                finally:
+                    query.stop()
+
+                silver = read_delta(spark, silver_path).select(
+                    "eventId", "holderRef", "canonical_json", "offset", "timestamp"
+                ).collect()
+                assert len(silver) == 3
+                assert {(row.eventId, row.holderRef, row.offset) for row in silver} == {
+                    (EVENT_1, "customer-42", 106),
+                    (EVENT_2, "customer-😀", 104),
+                    (EVENT_3, "customer-\ufffd", 105),
+                }
+                assert all(
+                    json.loads(row.canonical_json)["holderRef"] == row.holderRef
+                    for row in silver
+                )
+                assert next(row.timestamp for row in silver if row.eventId == EVENT_1) == datetime(
+                    9999, 12, 31, 23, 59, 59
+                )
+                quarantine = read_delta(spark, quarantine_path).selectExpr(
+                    "hex(cast(value AS BINARY)) AS raw_hex", "offset", "quarantine_reason"
+                ).collect()
+                assert len(quarantine) == 4
+                assert {(row.raw_hex.lower(), row.offset, row.quarantine_reason) for row in quarantine} == {
+                    (deep.encode("utf-8").hex(), 101, "invalid_json"),
+                    (values[1].encode("utf-8").hex(), 102, "invalid_holder_ref_unicode"),
+                    (values[2].encode("utf-8").hex(), 103, "invalid_holder_ref_unicode"),
+                    (invalid_utf8.hex(), 107, "invalid_raw_value_unicode"),
+                }
+        finally:
+            spark.stop()
+
+
+def test_out_of_python_range_kafka_timestamp_keeps_raw_metadata_in_quarantine():
+    spark = spark_session()
+    with TemporaryDirectory() as root:
+        bronze_path = f"{root}/bronze"
+        silver_path = f"{root}/silver"
+        quarantine_path = f"{root}/quarantine"
+        value = event(EVENT_1, "RESERVATION_CONFIRMED", "2026-09-20T12:00:00Z", {"holdId": HOLD_ID})
+        try:
+            source = bronze_df(spark, [value], offsets=[71]).withColumn(
+                "timestamp", expr("timestamp_millis(253402300800000L)")
+            )
+            source.write.format("delta").save(bronze_path)
+            for _ in range(2):
+                query = start_event_silver_query(
+                    spark, bronze_path, silver_path, quarantine_path, f"{root}/checkpoint"
+                )
+                try:
+                    query.processAllAvailable()
+                    assert query.exception() is None
+                finally:
+                    query.stop()
+                quarantined = read_delta(spark, quarantine_path).selectExpr(
+                    "value", "offset", "quarantine_reason", "year(timestamp) AS source_year"
+                ).collect()
+                assert len(quarantined) == 1
+                assert quarantined[0].value == value
+                assert quarantined[0].offset == 71
+                assert quarantined[0].source_year == 10000
+                assert quarantined[0].quarantine_reason == "invalid_kafka_timestamp"
+                assert not os.path.exists(silver_path)
         finally:
             spark.stop()
 

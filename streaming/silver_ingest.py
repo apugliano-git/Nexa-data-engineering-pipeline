@@ -135,13 +135,9 @@ def _parse_utc(value, field_name):
     if fraction_nanoseconds % 1000 == 0:
         canonical = parsed.isoformat().replace("+00:00", "Z")
     else:
-        canonical = parsed.strftime("%Y-%m-%dT%H:%M:%S")
+        canonical = parsed.isoformat(timespec="seconds").removesuffix("+00:00")
         canonical += f".{fraction_nanoseconds:09d}Z"
     return (parsed, canonical, fraction_nanoseconds % 1000), None
-
-
-def _timestamp_after(left, left_extra_nanoseconds, right, right_extra_nanoseconds):
-    return (left, left_extra_nanoseconds) > (right, right_extra_nanoseconds)
 
 
 def _source_timestamp(value):
@@ -185,10 +181,14 @@ def validate_publication(record):
     raw_value = record.get("value")
     if not isinstance(raw_value, str):
         return _invalid(result, "invalid_raw_value_type")
+    try:
+        raw_value.encode("utf-8")
+    except UnicodeEncodeError:
+        return _invalid(result, "invalid_raw_value_unicode")
 
     try:
         event = json.loads(raw_value, parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
-    except (TypeError, ValueError, json.JSONDecodeError):
+    except (TypeError, ValueError, RecursionError):
         return _invalid(result, "invalid_json")
     if not isinstance(event, dict):
         return _invalid(result, "json_not_object")
@@ -241,12 +241,10 @@ def validate_publication(record):
     kafka_timestamp = _source_timestamp(record.get("timestamp"))
     if kafka_timestamp is None:
         return _invalid(result, "missing_kafka_timestamp")
-    if _timestamp_after(
-        occurred_at,
+    if (
+        occurred_at - kafka_timestamp,
         occurred_at_extra_nanoseconds,
-        kafka_timestamp + MAX_OCCURRED_AT_AHEAD,
-        0,
-    ):
+    ) > (MAX_OCCURRED_AT_AHEAD, 0):
         return _invalid(result, "occurred_at_after_kafka_timestamp")
 
     holder_ref = event.get("holderRef")
@@ -256,6 +254,10 @@ def validate_publication(record):
         return _invalid(result, "invalid_holder_ref_type")
     if not holder_ref.strip():
         return _invalid(result, "empty_holder_ref")
+    try:
+        holder_ref.encode("utf-8")
+    except UnicodeEncodeError:
+        return _invalid(result, "invalid_holder_ref_unicode")
 
     payload = event.get("payload")
     if "payload" not in event:
@@ -390,31 +392,46 @@ def _validation_schema():
 
 
 def validate_bronze_df(bronze_df):
-    from pyspark.sql.functions import col, udf
+    from pyspark.sql.functions import col, udf, when, year
 
     @udf(_validation_schema())
-    def validate_row(key, value, topic, partition, offset, timestamp):
-        return validate_publication(
-            {
-                "key": key,
-                "value": value,
-                "topic": topic,
-                "partition": partition,
-                "offset": offset,
-                "timestamp": timestamp,
-            }
-        )
+    def validate_row(key, value_bytes, topic, partition, offset, timestamp, timestamp_valid):
+        record = {
+            "key": key,
+            "value": None,
+            "topic": topic,
+            "partition": partition,
+            "offset": offset,
+            "timestamp": timestamp,
+        }
+        if value_bytes is not None:
+            try:
+                record["value"] = value_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return _invalid(_empty_result(record), "invalid_raw_value_unicode")
+        if timestamp_valid is False:
+            return _invalid(_empty_result(record), "invalid_kafka_timestamp")
+        return validate_publication(record)
 
-    return bronze_df.select(
+    # Keep out-of-range Spark timestamps out of Python's datetime deserializer.
+    timestamp_valid = year(col("timestamp")).between(1, 9999)
+    validated = bronze_df.select(
+        col("key").alias("_source_key"),
+        col("value").alias("_source_value"),
+        col("timestamp").alias("_source_timestamp"),
         validate_row(
             col("key"),
-            col("value"),
+            col("value").cast("binary"),
             col("topic"),
             col("partition"),
             col("offset"),
-            col("timestamp"),
+            when(timestamp_valid, col("timestamp")),
+            timestamp_valid,
         ).alias("validated")
-    ).select("validated.*")
+    ).select("validated.*", "_source_key", "_source_value", "_source_timestamp")
+    return validated.withColumns({
+        name: col(f"_source_{name}") for name in ("key", "value", "timestamp")
+    }).drop("_source_key", "_source_value", "_source_timestamp")
 
 
 def assert_committed_delta_source(spark, path):

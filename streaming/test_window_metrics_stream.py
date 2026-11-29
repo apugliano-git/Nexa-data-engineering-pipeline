@@ -531,11 +531,14 @@ def test_quiet_start_waits_for_persisted_boundary():
                 "overwrite",
             )
             checked = Event()
+            cancelled = Event()
             result = {}
             real_latest_version = window_metrics._latest_version
             checks = {"count": 0}
 
             def latest_version_while_quiet(spark_arg, path):
+                if cancelled.is_set():
+                    raise RuntimeError("Quiet-start check cancelled")
                 version = real_latest_version(spark_arg, path)
                 checks["count"] += 1
                 if checks["count"] == 2:
@@ -557,15 +560,19 @@ def test_quiet_start_waits_for_persisted_boundary():
                 "_latest_version",
                 side_effect=latest_version_while_quiet,
             ):
-                waiter = Thread(target=wait_for_starting_version)
+                waiter = Thread(target=wait_for_starting_version, daemon=True)
                 waiter.start()
-                assert checked.wait(10)
-                assert "version" not in result
-                append_metadata_commit(spark, silver_path)
-                waiter.join(30)
-                assert not waiter.is_alive()
-                assert "error" not in result
-                assert result["version"] == 1
+                try:
+                    assert checked.wait(10)
+                    assert "version" not in result
+                    append_metadata_commit(spark, silver_path)
+                    waiter.join(30)
+                    assert not waiter.is_alive()
+                    assert "error" not in result
+                    assert result["version"] == 1
+                finally:
+                    cancelled.set()
+                    waiter.join(5)
         finally:
             spark.stop()
 

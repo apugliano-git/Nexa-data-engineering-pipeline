@@ -25,7 +25,25 @@ REJECTED = "RESERVATION_REJECTED"
 CONFIRMED = "RESERVATION_CONFIRMED"
 
 
+def require_test_broker(broker):
+    if broker != "nexa-verification-broker:9092":
+        raise ValueError("Writer checks require the disposable nexa-verification-broker:9092")
+
+
+def test_require_test_broker_rejects_other_brokers():
+    require_test_broker("nexa-verification-broker:9092")
+    for broker in ("redpanda:29092", "localhost:9092", "", None,
+                   "nexa-verification-broker:9092,redpanda:29092"):
+        try:
+            require_test_broker(broker)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Writer check accepted unsafe broker {broker!r}")
+
+
 def test_pipeline(broker):
+    require_test_broker(broker)
     spark = (
         SparkSession.builder.master("local[2]")
         .appName("nexa-pipeline-check")
@@ -126,13 +144,15 @@ def test_pipeline(broker):
             silver.processAllAvailable()
             metrics.processAllAvailable()
 
-            result = {row.resource_id: row for row in read_report(spark, metrics_path).collect()}
+            report_rows = read_report(spark, metrics_path).collect()
+            assert len(report_rows) == 2
+            assert all(row.window_start == base for row in report_rows)
+            result = {row.resource_id: row for row in report_rows}
             assert set(result) == {RESOURCE_A, RESOURCE_B}
             assert (result[RESOURCE_A].attempt_count, result[RESOURCE_A].rejected_count) == (250, 150)
             assert result[RESOURCE_A].availability_pressure is True
             assert (result[RESOURCE_B].attempt_count, result[RESOURCE_B].rejected_count) == (250, 50)
             assert result[RESOURCE_B].availability_pressure is False
-            assert all(row.window_start == base for row in result.values())
             bronze_rows = spark.read.format("delta").load(bronze_path)
             assert bronze_rows.count() == 514
             assert bronze_rows.select("partition").distinct().count() == 3
@@ -154,4 +174,5 @@ def test_pipeline(broker):
 
 
 if __name__ == "__main__":
+    test_require_test_broker_rejects_other_brokers()
     test_pipeline(sys.argv[1])
