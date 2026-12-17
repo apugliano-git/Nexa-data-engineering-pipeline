@@ -134,6 +134,13 @@ def test_services_have_only_the_access_they_need():
     assert read_only("spark-window-metrics") == {"bronze", "silver_events", "quarantine_events"}
 
 
+def test_container_logs_are_bounded():
+    for name, service in compose_config()["services"].items():
+        logging = service["logging"]
+        assert logging["driver"] == "json-file", name
+        assert logging["options"] == {"max-size": "10m", "max-file": "3"}, name
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -165,5 +172,6 @@ if __name__ == "__main__":
     test_checks_measure_the_settings_that_services_use()
     test_data_belongs_to_the_host_user_and_is_private()
     test_services_have_only_the_access_they_need()
+    test_container_logs_are_bounded()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")

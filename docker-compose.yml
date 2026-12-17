@@ -1,10 +1,14 @@
 # Spark settings live in streaming/spark-defaults.conf, shared with verify.sh.
-x-hardening: &hardening
+x-limits: &limits
+  # A quiet stream logs a waiting line every second. Docker keeps logs forever by default.
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 
 x-spark: &spark
-  <<: *hardening
+  <<: *limits
   image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
   # The load check peaks near 2 GiB with all three jobs in one container.
   mem_limit: 3g
@@ -171,7 +175,7 @@ services:
           create_host_path: false
 
   spark-bronze-init:
-    <<: *hardening
+    <<: *limits
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     network_mode: none

@@ -83,7 +83,7 @@ takes over files that earlier releases left with UID `185`. It runs as root
 because only root can change ownership, and it has no network. Spark UI
 is disabled and driver sockets bind to container loopback for `local[2]`.
 Each container drops every Linux capability, cannot gain privileges, and is
-limited to 3 GiB. The initializer keeps only the three capabilities that changing
+limited to 3 GiB of memory and 30 MB of logs. The initializer keeps only the three capabilities that changing
 ownership needs. Silver and window metrics mount their input tables read-only.
 The streaming services restart by themselves after a failure, a host reboot, or a
 broker outage, and continue from their checkpoints. `docker compose stop` keeps
