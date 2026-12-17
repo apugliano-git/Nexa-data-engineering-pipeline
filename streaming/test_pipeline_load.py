@@ -33,7 +33,6 @@ def test_pipeline_load(broker):
         SparkSession.builder.master("local[2]")
         .appName("nexa-fixed-rate-check")
         .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.sql.shuffle.partitions", "2")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("ERROR")

@@ -233,9 +233,18 @@ def start_window_metrics_query(
     )
 
 
-def main():
+def wait_for_delta_table(spark, path):
+    """Wait until another service commits the table."""
     from delta.tables import DeltaTable
 
+    while not DeltaTable.isDeltaTable(spark, path):
+        logger.warning("Waiting for a committed Delta table at %s", path)
+        time.sleep(1)
+        # Delta caches a log directory without commits as "no table" and never looks again.
+        spark._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+
+
+def main():
     spark = (
         SparkSession.builder
         .appName("nexa-window-metrics")
@@ -245,12 +254,7 @@ def main():
     spark.sparkContext.setLogLevel("WARN")
     query = None
     try:
-        while not DeltaTable.isDeltaTable(spark, SILVER_EVENTS_PATH):
-            logger.warning(
-                "Waiting for a committed H4 Silver Delta table at %s",
-                SILVER_EVENTS_PATH,
-            )
-            time.sleep(1)
+        wait_for_delta_table(spark, SILVER_EVENTS_PATH)
 
         logger.info(
             "Starting resource window metrics source=%s output=%s checkpoint=%s "

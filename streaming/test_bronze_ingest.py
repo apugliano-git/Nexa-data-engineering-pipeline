@@ -16,7 +16,9 @@ def test_main_reports_ready_after_source_progress_and_propagates_startup_failure
         query.awaitTermination.side_effect = RuntimeError("source failed") if fail else [False, None]
         with patch.object(bronze_ingest, "SparkSession") as session, patch.object(
             bronze_ingest, "to_bronze", return_value=bronze
-        ), patch.object(bronze_ingest.logger, "info") as ready:
+        ), patch.object(bronze_ingest, "assert_topic_continues"), patch.object(
+            bronze_ingest.logger, "info"
+        ) as ready:
             session.builder.appName.return_value.getOrCreate.return_value = spark
             if fail:
                 try:
@@ -33,6 +35,22 @@ def test_main_reports_ready_after_source_progress_and_propagates_startup_failure
                     "NEXA_BRONZE_SOURCE_READY checkpoint=%s", bronze_ingest.CHECKPOINT_PATH
                 )
             spark.stop.assert_called_once()
+
+
+def test_main_does_not_open_the_stream_when_the_topic_was_recreated():
+    spark = MagicMock()
+    with patch.object(bronze_ingest, "SparkSession") as session, patch.object(
+        bronze_ingest, "assert_topic_continues", side_effect=RuntimeError("recreated")
+    ), patch.object(bronze_ingest.logger, "exception"):
+        session.builder.appName.return_value.getOrCreate.return_value = spark
+        try:
+            bronze_ingest.main()
+        except RuntimeError as error:
+            assert str(error) == "recreated"
+        else:
+            raise AssertionError("Bronze ignored a recreated topic")
+    spark.readStream.format.assert_not_called()
+    spark.stop.assert_called_once()
 
 
 def test_to_bronze_preserves_raw_value_and_kafka_metadata():
@@ -74,5 +92,6 @@ def test_to_bronze_preserves_raw_value_and_kafka_metadata():
 
 if __name__ == "__main__":
     test_main_reports_ready_after_source_progress_and_propagates_startup_failure()
+    test_main_does_not_open_the_stream_when_the_topic_was_recreated()
     test_to_bronze_preserves_raw_value_and_kafka_metadata()
     print("NEXA_BRONZE_PROJECTION_TEST_OK")

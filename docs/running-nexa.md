@@ -4,13 +4,27 @@
 
 ## Live pipeline requirements
 
-- Docker and Docker Compose.
-- Redpanda reachable as `redpanda:29092` on `ecosistema-network`.
+- Docker, and Docker Compose 2.23.1 or later.
+- If `id -u` or `id -g` is not `1000`, write your IDs to `.env` first. `UID` is a
+  shell variable that Compose cannot see:
+
+  ```bash
+  printf 'NEXA_UID=%s\nNEXA_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+  ```
+
+- Redpanda reachable as `redpanda:29092` on `ecosistema-network`. Set
+  `NEXA_KAFKA_BROKER` in `.env` for another address.
 - Ratchet publishes to `reservation.events.v1`, with `resourceId` as the key.
 
 The pinned stack is Spark 3.5.8, Scala 2.12, Java 17, Python 3.10, Delta Lake
 3.3.0, and the Spark Kafka connector 3.5.8, using `local[2]`. Maven dependencies
 are resolved at startup and cached inside each container under `/tmp/.ivy2`.
+
+Spark settings live in
+[`streaming/spark-defaults.conf`](../streaming/spark-defaults.conf). Compose and
+`verify.sh` both mount that file, so the checks measure the operational settings.
+It uses two shuffle partitions for two cores. A window-metrics checkpoint created
+with another value keeps that value.
 
 Nexa consumes Ratchet's topic independently. The internal pipeline reads Kafka
 and Delta. The synthetic checks below create their own broker and data. Docker
@@ -63,9 +77,19 @@ to its event-time policy. The warm-up may appear in metrics if it commits after
 the boundary was saved. On a new checkpoint, Bronze starts at Kafka's latest
 offsets. Existing checkpoints restore their saved progress.
 
-The one-shot initializer prepares local storage for UID/GID `185`. The Spark
-services run as the image's non-root user. The initializer has no network. Spark UI
+The Spark services run with your UID and GID, `1000:1000` unless `.env` says
+otherwise, so you can read `data/` without `sudo`. The one-shot initializer gives
+`data/` to that user with mode `0750`, which keeps other accounts out. It also
+takes over files that earlier releases left with UID `185`. It runs as root
+because only root can change ownership, and it has no network. Spark UI
 is disabled and driver sockets bind to container loopback for `local[2]`.
+Each container drops every Linux capability, cannot gain privileges, and is limited
+to 3 GiB of memory and 30 MB of logs. The initializer keeps only the three
+capabilities that changing ownership needs. Silver and window metrics mount their input tables read-only.
+The streaming services restart by themselves after a failure, a host reboot, or a
+broker outage, and continue from their checkpoints. `docker compose stop` keeps
+them stopped. A service that keeps restarting has a persistent error, so read its
+logs.
 Existing tables and checkpoints are preserved. Silver waits for committed Bronze,
 and metrics wait for event Silver and their saved live-only starting version.
 
@@ -96,7 +120,7 @@ compares decimal integer counts exactly, including signed-long boundary values.
 The displayed rate uses a double. The fixed thresholds are demo values without
 production calibration or a claim of fraud or causality.
 
-The report mounts only the metrics table, read-only, runs as `spark`, disables
+The report mounts only the metrics table, read-only, runs as your user, disables
 Spark UI, and publishes no ports. The `report` profile keeps the finite command
 out of normal Compose startup. It uses the default bridge to download pinned
 Maven dependencies. A missing source table fails clearly. An empty committed
@@ -126,6 +150,32 @@ docker compose stop spark-bronze spark-silver-events spark-window-metrics
 docker compose up -d spark-bronze spark-silver-events spark-window-metrics
 ```
 
+### Recover from a recreated topic or expired events
+
+A recreated Kafka topic, or a broker that lost its storage, starts again at offset 0.
+The saved offsets then name other events. Before it opens the stream, Bronze compares
+the last event that it saved from each partition with Kafka. If they differ, Bronze
+stops with `Kafka topic ... was recreated` and repeats that message on each restart.
+Nothing is skipped meanwhile.
+
+If Bronze was down for longer than Kafka keeps events, Spark stops with
+`Some data may have been lost`. Kafka has already deleted the events between the saved
+offset and its oldest one, so a restart cannot recover them.
+
+In both cases, start again with separate data:
+
+```bash
+docker compose down
+mv data data-before-topic-change
+NEXA_STARTING_OFFSETS=earliest docker compose up -d spark-bronze spark-silver-events spark-window-metrics
+```
+
+`earliest` applies only to a new Bronze checkpoint, and reads what the new topic
+already holds. The old tables stay in the moved directory, which Git ignores. Window
+metrics begin after the first Silver commit, so they can omit the first replayed
+events. The comparison runs at startup. It cannot compare an event that Kafka's
+retention or compaction already removed.
+
 **Bronze** preserves one raw row per Kafka publication, including `key`, `value`,
 `topic`, `partition`, `offset`, and Kafka `timestamp`. Producer duplicates remain
 as separate evidence. Native Delta streaming commit semantics cover replay with
@@ -149,7 +199,12 @@ form. For values near the start of year 1, cast timestamps to text in Spark
 before collecting them into Python. PySpark can fail when converting those
 values to naive Python datetimes. Events over five minutes ahead of their
 persisted Kafka timestamp are
-quarantined. Processing wall-clock time is not the validation reference.
+quarantined. A producer with a wrong clock can shift both values, so Silver also
+quarantines events dated over five minutes ahead of the Nexa host's clock, with the
+reason `occurred_at_in_future`. One accepted future event would advance the metrics
+watermark and make every correct event late. Keep the host clock synchronized: a
+clock that runs more than five minutes slow quarantines correct events. A batch
+retried after a partial write uses the time of the retry.
 
 Silver retains one accepted event per `eventId` across all retained Silver data.
 Existing accepted content wins. New candidates use Kafka timestamp, topic,
@@ -197,8 +252,8 @@ own three-partition broker, network, and temporary Ivy cache volume. It publishe
 no host ports, mounts only `streaming/` read-only, gives each Spark check two CPUs and 3 GiB,
 and removes its containers/network/cache on exit. Each check has a 15-minute
 process deadline with a 15-second kill grace period. Diagnostic logs remain in
-the printed `/tmp/nexa-verification.*` directory. The `streaming/` directory and
-its source files must be readable by the container’s non-root Spark user.
+the printed `/tmp/nexa-verification.*` directory. The Spark checks run with your UID
+and GID, like the Compose services.
 
 For a shorter check, select tests from the synthetic suite by basename. The finite pipeline and load checks
 use synthetic fixtures and do not need Ratchet or Cypher:
@@ -207,9 +262,8 @@ use synthetic fixtures and do not need Ratchet or Cypher:
 ./verify.sh test_gold_report.py test_pipeline.py test_pipeline_load.py
 ```
 
-The [GitHub Actions workflow](../.github/workflows/verify.yml) runs the finite
-Kafka-to-Gold check on a standard Linux runner. Use the full local suite for
-the focused recovery, boundary, and load checks.
+The [GitHub Actions workflow](../.github/workflows/verify.yml) runs every
+synthetic check on standard Linux runners, split into four parallel jobs.
 
 The default campaign includes Bronze, event Silver, its recovery/poison-record
 cases, window metrics, Gold, the Kafka pipeline and load checks, and historical

@@ -1,69 +1,98 @@
+# Spark settings live in streaming/spark-defaults.conf, shared with verify.sh.
+x-limits: &limits
+  # A quiet stream logs a waiting line every second. Docker keeps logs forever by default.
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-spark: &spark
+  <<: *limits
+  image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+  # The load check peaks near 2 GiB with all three jobs in one container.
+  mem_limit: 3g
+  # Run as the host user, so data/ stays readable without sudo. See .env.example.
+  user: "${NEXA_UID:-1000}:${NEXA_GID:-1000}"
+  configs:
+    - source: spark-user
+      target: /etc/passwd
+
+x-spark-job: &spark-job
+  <<: *spark
+  networks: &shared-network
+    - ecosistema-network
+  # Survive broker outages, host sleep and reboots. Checkpoints resume the work.
+  restart: unless-stopped
+  depends_on: &after-init
+    spark-bronze-init:
+      condition: service_completed_successfully
+
+x-mounts:
+  - &spark-conf
+    type: bind
+    source: ./streaming/spark-defaults.conf
+    target: /opt/spark/conf/spark-defaults.conf
+    read_only: true
+  - &data
+    type: bind
+    source: ./data
+    target: /opt/nexa/data
+  # Mounted over the writable data/ so a job cannot alter its inputs.
+  - &bronze-input
+    type: bind
+    source: ./data/bronze
+    target: /opt/nexa/data/bronze
+    read_only: true
+  - &silver-input
+    type: bind
+    source: ./data/silver_events
+    target: /opt/nexa/data/silver_events
+    read_only: true
+  - &quarantine-input
+    type: bind
+    source: ./data/quarantine_events
+    target: /opt/nexa/data/quarantine_events
+    read_only: true
+
 services:
   spark-smoke-test:
+    <<: *spark
+    networks: *shared-network
     profiles: [test]
-    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     command:
       - /opt/spark/bin/spark-submit
-      - --master
-      - local[2]
-      - --conf
-      - spark.ui.enabled=false
-      - --conf
-      - spark.driver.bindAddress=127.0.0.1
-      - --conf
-      - spark.driver.host=127.0.0.1
+      - --packages
+      - io.delta:delta-spark_2.12:3.3.0
       - /opt/spark/work-dir/smoke_test.py
     volumes:
+      - *spark-conf
       - type: bind
         source: ./streaming/smoke_test.py
         target: /opt/spark/work-dir/smoke_test.py
         read_only: true
-    networks:
-      - ecosistema-network
 
   spark-bronze:
-    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
-    depends_on:
-      spark-bronze-init:
-        condition: service_completed_successfully
+    <<: *spark-job
+    environment:
+      NEXA_KAFKA_BROKER: ${NEXA_KAFKA_BROKER:-redpanda:29092}
+      NEXA_STARTING_OFFSETS: ${NEXA_STARTING_OFFSETS:-latest}
     command:
       - /opt/spark/bin/spark-submit
-      - --master
-      - local[2]
-      - --conf
-      - spark.ui.enabled=false
-      - --conf
-      - spark.driver.bindAddress=127.0.0.1
-      - --conf
-      - spark.driver.host=127.0.0.1
-      - --conf
-      - spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
       - --packages
       - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8,io.delta:delta-spark_2.12:3.3.0
-      - --conf
-      - spark.jars.ivy=/tmp/.ivy2
-      - --conf
-      - spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
-      - --conf
-      - spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
       - /opt/spark/work-dir/bronze_ingest.py
     volumes:
+      - *spark-conf
+      - *data
       - type: bind
         source: ./streaming/bronze_ingest.py
         target: /opt/spark/work-dir/bronze_ingest.py
         read_only: true
-      - type: bind
-        source: ./data
-        target: /opt/nexa/data
-    networks:
-      - ecosistema-network
 
   spark-silver:
+    <<: *spark-job
     profiles: [legacy]
-    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
-    depends_on:
-      spark-bronze-init:
-        condition: service_completed_successfully
     command:
       - /bin/sh
       - -c
@@ -71,72 +100,39 @@ services:
         until [ -d /opt/nexa/data/bronze/_delta_log ]; do
           echo 'Waiting for the Bronze Delta table'; sleep 1;
         done;
-        exec /opt/spark/bin/spark-submit
-        --master local[2]
-        --conf spark.ui.enabled=false
-        --conf spark.driver.bindAddress=127.0.0.1
-        --conf spark.driver.host=127.0.0.1
-        --conf spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
-        --packages io.delta:delta-spark_2.12:3.3.0
-        --conf spark.jars.ivy=/tmp/.ivy2
-        --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
-        --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+        exec /opt/spark/bin/spark-submit --packages io.delta:delta-spark_2.12:3.3.0
         /opt/spark/work-dir/silver_aggregate.py
     volumes:
+      - *spark-conf
+      - *data
+      - *bronze-input
       - type: bind
         source: ./streaming/silver_aggregate.py
         target: /opt/spark/work-dir/silver_aggregate.py
         read_only: true
-      - type: bind
-        source: ./data
-        target: /opt/nexa/data
-    networks:
-      - ecosistema-network
 
   spark-silver-events:
-    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
-    depends_on:
-      spark-bronze-init:
-        condition: service_completed_successfully
+    <<: *spark-job
     command:
       - /opt/spark/bin/spark-submit
-      - --master
-      - local[2]
-      - --conf
-      - spark.ui.enabled=false
-      - --conf
-      - spark.driver.bindAddress=127.0.0.1
-      - --conf
-      - spark.driver.host=127.0.0.1
       - --py-files
       - /opt/spark/work-dir/silver_ingest.py
-      - --conf
-      - spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
       - --packages
       - io.delta:delta-spark_2.12:3.3.0
-      - --conf
-      - spark.jars.ivy=/tmp/.ivy2
-      - --conf
-      - spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
-      - --conf
-      - spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
       - /opt/spark/work-dir/silver_ingest.py
     volumes:
+      - *spark-conf
+      - *data
+      - *bronze-input
       - type: bind
         source: ./streaming/silver_ingest.py
         target: /opt/spark/work-dir/silver_ingest.py
         read_only: true
-      - type: bind
-        source: ./data
-        target: /opt/nexa/data
-    networks:
-      - ecosistema-network
 
   spark-window-metrics:
-    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    <<: *spark-job
     depends_on:
-      spark-bronze-init:
-        condition: service_completed_successfully
+      <<: *after-init
       spark-silver-events:
         condition: service_started
     command:
@@ -146,51 +142,30 @@ services:
         until [ -d /opt/nexa/data/silver_events/_delta_log ]; do
           echo 'Waiting for a committed event-level Silver Delta table'; sleep 1;
         done;
-        exec /opt/spark/bin/spark-submit
-        --master local[2]
-        --conf spark.ui.enabled=false
-        --conf spark.driver.bindAddress=127.0.0.1
-        --conf spark.driver.host=127.0.0.1
-        --conf spark.sql.parquet.int96RebaseModeInWrite=CORRECTED
-        --packages io.delta:delta-spark_2.12:3.3.0
-        --conf spark.jars.ivy=/tmp/.ivy2
-        --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
-        --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+        exec /opt/spark/bin/spark-submit --packages io.delta:delta-spark_2.12:3.3.0
         /opt/spark/work-dir/window_metrics.py
     volumes:
+      - *spark-conf
+      - *data
+      - *bronze-input
+      - *silver-input
+      - *quarantine-input
       - type: bind
         source: ./streaming/window_metrics.py
         target: /opt/spark/work-dir/window_metrics.py
         read_only: true
-      - type: bind
-        source: ./data
-        target: /opt/nexa/data
-    networks:
-      - ecosistema-network
 
   spark-gold-report:
-    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    <<: *spark
     profiles: [report]
+    network_mode: bridge
     command:
       - /opt/spark/bin/spark-submit
-      - --master
-      - local[2]
-      - --conf
-      - spark.ui.enabled=false
-      - --conf
-      - spark.driver.bindAddress=127.0.0.1
-      - --conf
-      - spark.driver.host=127.0.0.1
       - --packages
       - io.delta:delta-spark_2.12:3.3.0
-      - --conf
-      - spark.jars.ivy=/tmp/.ivy2
-      - --conf
-      - spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
-      - --conf
-      - spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
       - /opt/spark/work-dir/gold_report.py
     volumes:
+      - *spark-conf
       - type: bind
         source: ./streaming/gold_report.py
         target: /opt/spark/work-dir/gold_report.py
@@ -201,23 +176,35 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    network_mode: bridge
 
   spark-bronze-init:
+    <<: *limits
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     network_mode: none
     user: "0:0"
+    environment:
+      DATA_OWNER: "${NEXA_UID:-1000}:${NEXA_GID:-1000}"
     command:
       - /bin/sh
       - -c
       - |
-        mkdir -p /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/gold/windows /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events /opt/nexa/data/checkpoint/window_metrics
-        chown 185:185 /opt/nexa/data /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/gold /opt/nexa/data/gold/windows /opt/nexa/data/checkpoint /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events /opt/nexa/data/checkpoint/window_metrics
-        chmod 0755 /opt/nexa/data /opt/nexa/data/bronze /opt/nexa/data/silver /opt/nexa/data/silver_events /opt/nexa/data/quarantine_events /opt/nexa/data/gold /opt/nexa/data/gold/windows /opt/nexa/data/checkpoint /opt/nexa/data/checkpoint/bronze /opt/nexa/data/checkpoint/silver /opt/nexa/data/checkpoint/silver_events /opt/nexa/data/checkpoint/window_metrics
+        cd /opt/nexa/data
+        dirs='bronze silver silver_events quarantine_events gold gold/windows
+              checkpoint checkpoint/bronze checkpoint/silver checkpoint/silver_events
+              checkpoint/window_metrics'
+        mkdir -p $$dirs
+        # Recursive: earlier releases left files owned by UID 185.
+        chown -R "$$DATA_OWNER" .
+        chmod 0750 . $$dirs
     volumes:
-      - type: bind
-        source: ./data
-        target: /opt/nexa/data
+      - *data
+
+configs:
+  spark-user:
+    content: |
+      root:x:0:0:root:/root:/bin/sh
+      spark:x:${NEXA_UID:-1000}:${NEXA_GID:-1000}:Nexa:/tmp:/bin/false
 
 networks:
   ecosistema-network:

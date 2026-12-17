@@ -65,6 +65,12 @@ def test_report_boundaries_and_delta_refresh():
                 assert row.min_attempts == 20
                 assert row.min_rejection_rate == 0.5
                 assert (row.confirmed_count, row.released_count, row.expired_count) == (3, 2, 1)
+            # One constant drives both the published threshold and the flag.
+            with patch.multiple("gold_report", MIN_ATTEMPTS=19, MIN_REJECTION_PERCENT=51):
+                changed = {row.resource_id: row for row in read_report(spark, metrics_path).collect()}
+            assert {(row.min_attempts, row.min_rejection_rate) for row in changed.values()} == {(19, 0.51)}
+            assert changed["too-few"].availability_pressure is True
+            assert changed["at-boundary"].availability_pressure is False
             # A new invocation observes later commits, without writing to the source.
             metrics.limit(1).write.format("delta").mode("append").save(metrics_path)
             assert read_report(spark, metrics_path).count() == len(cases) + 1

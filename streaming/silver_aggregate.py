@@ -104,6 +104,13 @@ def parse_and_validate(bronze_df: DataFrame) -> DataFrame:
     )
 
 
+def invalid_report(parsed_df: DataFrame) -> DataFrame:
+    """Locate invalid events in Bronze. Their content can be personal, so keep it out of logs."""
+    return parsed_df.filter(~col("valid")).select(
+        "topic", "partition", "offset", "validation_error"
+    )
+
+
 def aggregate_events(events_df: DataFrame, with_watermark: bool = True) -> DataFrame:
     valid_events = events_df.filter(col("valid"))
     if with_watermark:
@@ -157,8 +164,7 @@ def main() -> None:
         parsed = parse_and_validate(bronze_stream)
 
         invalid_query = (
-            parsed.filter(~col("valid"))
-            .select("eventId", "validation_error", "value")
+            invalid_report(parsed)
             .writeStream
             .format("console")
             .outputMode("append")

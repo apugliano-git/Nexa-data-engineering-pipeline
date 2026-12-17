@@ -4,7 +4,8 @@ set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 synthetic_checks="test_silver_ingest.py test_bronze_ingest.py test_silver_ingest_stream.py \
 test_window_metrics.py test_window_metrics_stream.py test_gold_report.py \
-test_pipeline.py test_pipeline_load.py test_silver_aggregate.py test_silver_stream.py"
+test_pipeline.py test_pipeline_load.py test_topic_recreated.py test_silver_aggregate.py \
+test_silver_stream.py test_keystone_contract.py"
 
 if [ "$#" -eq 0 ]; then
     set -- $synthetic_checks
@@ -29,7 +30,7 @@ ivy_volume="$run_name-ivy"
 image=apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
 
 cleanup() {
-    docker rm -f "$spark_container" "$broker" >/dev/null 2>&1 || true
+    docker rm -fv "$spark_container" "$broker" >/dev/null 2>&1 || true
     docker network rm "$run_name" >/dev/null 2>&1 || true
     docker volume rm "$ivy_volume" >/dev/null 2>&1 || true
 }
@@ -40,10 +41,13 @@ cd "$project_dir"
 printf 'Verification logs: %s\n' "$run_dir"
 python3 streaming/test_compose.py
 trap cleanup EXIT
+# Run as the host user, like Compose. Spark needs a name for that UID.
+run_user="$(id -u):$(id -g)"
+printf 'spark:x:%s:Nexa:/tmp:/bin/false\n' "$run_user" >"$run_dir/passwd"
 docker network create "$run_name" >/dev/null
 docker volume create "$ivy_volume" >/dev/null
 docker run --rm --name "$spark_container" --user 0 --network none -v "$ivy_volume:/cache" "$image" \
-    chown 185:185 /cache
+    chown "$run_user" /cache
 docker run -d --name "$broker" --network "$run_name" \
     --network-alias nexa-verification-broker --cpus 1 --memory 768m \
     docker.redpanda.com/redpandadata/redpanda:v24.2.7 \
@@ -67,22 +71,18 @@ docker exec "$broker" rpk topic create reservation.events.v1 --partitions 3 --re
 for test in "$@"; do
     set --
     case "$test" in
-        test_pipeline.py|test_pipeline_load.py) set -- nexa-verification-broker:9092 ;;
+        test_pipeline.py|test_pipeline_load.py|test_topic_recreated.py) set -- nexa-verification-broker:9092 ;;
     esac
     printf 'RUN %s\n' "$test"
     if timeout --kill-after=15s 900s docker run --rm --name "$spark_container" \
         --network "$run_name" --cpus 2 --memory 3g \
-        -v "$project_dir/streaming:/workspace/streaming:ro" -v "$ivy_volume:/tmp/.ivy2" "$image" \
-        /opt/spark/bin/spark-submit --master 'local[2]' \
+        --user "$run_user" -v "$run_dir/passwd:/etc/passwd:ro" \
+        -v "$project_dir/streaming:/workspace/streaming:ro" -v "$ivy_volume:/tmp/.ivy2" \
+        -v "$project_dir/streaming/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro" "$image" \
+        /opt/spark/bin/spark-submit \
         --driver-java-options=-XX:ActiveProcessorCount=2 \
         --py-files /workspace/streaming/silver_ingest.py \
         --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8,io.delta:delta-spark_2.12:3.3.0 \
-        --conf spark.jars.ivy=/tmp/.ivy2 --conf spark.ui.enabled=false \
-        --conf spark.sql.parquet.int96RebaseModeInWrite=CORRECTED \
-        --conf spark.driver.bindAddress=127.0.0.1 --conf spark.driver.host=127.0.0.1 \
-        --conf spark.databricks.delta.snapshotPartitions=2 \
-        --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
-        --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog \
         "/workspace/streaming/$test" "$@" >"$run_dir/$test.log" 2>&1; then
         success=$(sed -n '/^NEXA_.*_OK/p' "$run_dir/$test.log" | tail -n 1)
         if [ -z "$success" ]; then

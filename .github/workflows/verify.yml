@@ -9,12 +9,31 @@ permissions:
   contents: read
 
 jobs:
-  synthetic-pipeline:
+  synthetic-checks:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Load and Gold
+            checks: >-
+              test_pipeline_load.py test_gold_report.py test_bronze_ingest.py
+          - name: Silver recovery
+            checks: >-
+              test_silver_ingest_stream.py test_silver_ingest.py test_silver_aggregate.py
+          - name: Window metrics and pipeline
+            checks: >-
+              test_window_metrics_stream.py test_window_metrics.py test_pipeline.py
+          - name: Contracts and recreated topic
+            checks: >-
+              test_keystone_contract.py test_topic_recreated.py test_silver_stream.py
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Verify Kafka to Gold with synthetic data
-        run: ./verify.sh test_pipeline.py
+      - name: Run the synthetic checks
+        env:
+          CHECKS: ${{ matrix.checks }}
+        run: ./verify.sh $CHECKS

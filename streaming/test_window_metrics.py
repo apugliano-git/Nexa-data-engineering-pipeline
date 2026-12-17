@@ -1,11 +1,15 @@
 from datetime import datetime
 import json
+import os
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from pyspark.sql import Row, SparkSession
+import silver_ingest
+import window_metrics
 from window_metrics import (
     _read_starting_version,
     _wait_for_starting_version,
@@ -90,6 +94,31 @@ def test_starting_version_sidecar_validates_version_and_preserves_legacy_format(
                 "silver_path": "/silver", "starting_version": version,
             }
             assert _read_starting_version(str(path), "/silver") == version
+
+
+def test_waiting_services_see_a_table_whose_first_commit_was_in_progress():
+    spark = spark_session()
+    try:
+        with TemporaryDirectory() as root:
+            spark.range(1).write.format("delta").save(root + "/source")
+            for module in (silver_ingest, window_metrics):
+                path = f"{root}/{module.__name__}"
+                # The other service has created the log directory, but not commit 0.
+                os.makedirs(path + "/_delta_log")
+                sleeps = []
+
+                def commit_while_waiting(seconds):
+                    sleeps.append(seconds)
+                    assert len(sleeps) < 5, f"{module.__name__} never saw the committed table"
+                    if len(sleeps) == 2:
+                        shutil.copytree(root + "/source", path, dirs_exist_ok=True)
+
+                with patch.object(module, "time") as clock, patch.object(module, "logger"):
+                    clock.sleep.side_effect = commit_while_waiting
+                    module.wait_for_delta_table(spark, path)
+                assert len(sleeps) == 2, module.__name__
+    finally:
+        spark.stop()
 
 
 def test_metrics_count_each_event_type_per_resource_and_window():
@@ -199,6 +228,7 @@ if __name__ == "__main__":
     test_starting_version_sidecar_rejects_nonobject_json()
     test_starting_version_sidecar_rejects_invalid_encoding()
     test_starting_version_sidecar_validates_version_and_preserves_legacy_format()
+    test_waiting_services_see_a_table_whose_first_commit_was_in_progress()
     test_metrics_count_each_event_type_per_resource_and_window()
     test_attempt_holder_estimate_tracks_combined_population_near_exact_reference()
     print("NEXA_WINDOW_METRICS_TESTS_OK")
