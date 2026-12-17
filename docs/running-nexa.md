@@ -4,7 +4,14 @@
 
 ## Live pipeline requirements
 
-- Docker and Docker Compose.
+- Docker, and Docker Compose 2.23.1 or later.
+- If `id -u` or `id -g` is not `1000`, write your IDs to `.env` first. `UID` is a
+  shell variable that Compose cannot see:
+
+  ```bash
+  printf 'NEXA_UID=%s\nNEXA_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+  ```
+
 - Redpanda reachable as `redpanda:29092` on `ecosistema-network`.
 - Ratchet publishes to `reservation.events.v1`, with `resourceId` as the key.
 
@@ -69,8 +76,11 @@ to its event-time policy. The warm-up may appear in metrics if it commits after
 the boundary was saved. On a new checkpoint, Bronze starts at Kafka's latest
 offsets. Existing checkpoints restore their saved progress.
 
-The one-shot initializer prepares local storage for UID/GID `185`. The Spark
-services run as the image's non-root user. The initializer has no network. Spark UI
+The Spark services run with your UID and GID, `1000:1000` unless `.env` says
+otherwise, so you can read `data/` without `sudo`. The one-shot initializer gives
+`data/` to that user with mode `0750`, which keeps other accounts out. It also
+takes over files that earlier releases left with UID `185`. It runs as root
+because only root can change ownership, and it has no network. Spark UI
 is disabled and driver sockets bind to container loopback for `local[2]`.
 The streaming services restart by themselves after a failure, a host reboot, or a
 broker outage, and continue from their checkpoints. `docker compose stop` keeps
@@ -106,7 +116,7 @@ compares decimal integer counts exactly, including signed-long boundary values.
 The displayed rate uses a double. The fixed thresholds are demo values without
 production calibration or a claim of fraud or causality.
 
-The report mounts only the metrics table, read-only, runs as `spark`, disables
+The report mounts only the metrics table, read-only, runs as your user, disables
 Spark UI, and publishes no ports. The `report` profile keeps the finite command
 out of normal Compose startup. It uses the default bridge to download pinned
 Maven dependencies. A missing source table fails clearly. An empty committed
@@ -207,8 +217,8 @@ own three-partition broker, network, and temporary Ivy cache volume. It publishe
 no host ports, mounts only `streaming/` read-only, gives each Spark check two CPUs and 3 GiB,
 and removes its containers/network/cache on exit. Each check has a 15-minute
 process deadline with a 15-second kill grace period. Diagnostic logs remain in
-the printed `/tmp/nexa-verification.*` directory. The `streaming/` directory and
-its source files must be readable by the container’s non-root Spark user.
+the printed `/tmp/nexa-verification.*` directory. The Spark
+checks run with your UID and GID, like the Compose services.
 
 For a shorter check, select tests from the synthetic suite by basename. The finite pipeline and load checks
 use synthetic fixtures and do not need Ratchet or Cypher:

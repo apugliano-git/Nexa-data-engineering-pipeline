@@ -40,10 +40,13 @@ cd "$project_dir"
 printf 'Verification logs: %s\n' "$run_dir"
 python3 streaming/test_compose.py
 trap cleanup EXIT
+# Run as the host user, like Compose. Spark needs a name for that UID.
+run_user="$(id -u):$(id -g)"
+printf 'spark:x:%s:Nexa:/tmp:/bin/false\n' "$run_user" >"$run_dir/passwd"
 docker network create "$run_name" >/dev/null
 docker volume create "$ivy_volume" >/dev/null
 docker run --rm --name "$spark_container" --user 0 --network none -v "$ivy_volume:/cache" "$image" \
-    chown 185:185 /cache
+    chown "$run_user" /cache
 docker run -d --name "$broker" --network "$run_name" \
     --network-alias nexa-verification-broker --cpus 1 --memory 768m \
     docker.redpanda.com/redpandadata/redpanda:v24.2.7 \
@@ -72,6 +75,7 @@ for test in "$@"; do
     printf 'RUN %s\n' "$test"
     if timeout --kill-after=15s 900s docker run --rm --name "$spark_container" \
         --network "$run_name" --cpus 2 --memory 3g \
+        --user "$run_user" -v "$run_dir/passwd:/etc/passwd:ro" \
         -v "$project_dir/streaming:/workspace/streaming:ro" -v "$ivy_volume:/tmp/.ivy2" \
         -v "$project_dir/streaming/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro" "$image" \
         /opt/spark/bin/spark-submit \

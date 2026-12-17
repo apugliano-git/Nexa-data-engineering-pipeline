@@ -1,11 +1,16 @@
 # Spark settings live in streaming/spark-defaults.conf, shared with verify.sh.
 x-spark: &spark
   image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
-  networks:
-    - ecosistema-network
+  # Run as the host user, so data/ stays readable without sudo. See .env.example.
+  user: "${NEXA_UID:-1000}:${NEXA_GID:-1000}"
+  configs:
+    - source: spark-user
+      target: /etc/passwd
 
 x-spark-job: &spark-job
   <<: *spark
+  networks: &shared-network
+    - ecosistema-network
   # Survive broker outages, host sleep and reboots. Checkpoints resume the work.
   restart: unless-stopped
   depends_on: &after-init
@@ -26,6 +31,7 @@ x-mounts:
 services:
   spark-smoke-test:
     <<: *spark
+    networks: *shared-network
     profiles: [test]
     command:
       - /opt/spark/bin/spark-submit
@@ -115,7 +121,7 @@ services:
         read_only: true
 
   spark-gold-report:
-    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    <<: *spark
     profiles: [report]
     network_mode: bridge
     command:
@@ -140,6 +146,8 @@ services:
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     network_mode: none
     user: "0:0"
+    environment:
+      DATA_OWNER: "${NEXA_UID:-1000}:${NEXA_GID:-1000}"
     command:
       - /bin/sh
       - -c
@@ -149,10 +157,17 @@ services:
               checkpoint checkpoint/bronze checkpoint/silver checkpoint/silver_events
               checkpoint/window_metrics'
         mkdir -p $$dirs
-        chown 185:185 . $$dirs
-        chmod 0755 . $$dirs
+        # Recursive: earlier releases left files owned by UID 185.
+        chown -R "$$DATA_OWNER" .
+        chmod 0750 . $$dirs
     volumes:
       - *data
+
+configs:
+  spark-user:
+    content: |
+      root:x:0:0:root:/root:/bin/sh
+      spark:x:${NEXA_UID:-1000}:${NEXA_GID:-1000}:Nexa:/tmp:/bin/false
 
 networks:
   ecosistema-network:

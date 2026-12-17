@@ -77,6 +77,42 @@ def test_checks_measure_the_settings_that_services_use():
         assert "shuffle.partitions" not in source, name
 
 
+def test_data_belongs_to_the_host_user_and_is_private():
+    me = {"NEXA_UID": str(os.getuid()), "NEXA_GID": str(os.getgid())}
+    user = f"{os.getuid()}:{os.getgid()}"
+    config = compose_config(**me)
+    for name, service in config["services"].items():
+        if name != "spark-bronze-init":
+            assert service["user"] == user, name
+            # Spark cannot start with a UID that has no name in /etc/passwd.
+            assert any(c["target"] == "/etc/passwd" for c in service["configs"]), name
+    assert f"spark:x:{user}:" in config["configs"]["spark-user"]["content"]
+
+    with TemporaryDirectory(prefix="nexa-init-") as directory:
+        shutil.copy(ROOT / "docker-compose.yml", directory)
+        project = Path(directory).name.lower()
+        data = Path(directory) / "data"
+
+        def initialize(ids):
+            subprocess.run(
+                ["docker", "compose", "-p", project, "run", "--rm", "spark-bronze-init"],
+                check=True, capture_output=True, text=True, cwd=directory,
+                env={**os.environ, **ids},
+            )
+
+        try:
+            # Earlier releases left data owned by the image's own user.
+            initialize({"NEXA_UID": "185", "NEXA_GID": "185"})
+        finally:
+            initialize(me)
+        paths = [data, *data.rglob("*")]
+        assert data / "checkpoint/window_metrics" in paths
+        for path in paths:
+            stat = path.stat()
+            assert (stat.st_uid, stat.st_gid) == (os.getuid(), os.getgid()), path
+            assert stat.st_mode & 0o777 == 0o750, (path, oct(stat.st_mode))
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -106,5 +142,6 @@ if __name__ == "__main__":
     test_spark_settings_have_one_source()
     test_long_running_jobs_restart_by_themselves()
     test_checks_measure_the_settings_that_services_use()
+    test_data_belongs_to_the_host_user_and_is_private()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")
