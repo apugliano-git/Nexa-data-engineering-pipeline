@@ -256,9 +256,8 @@ use synthetic fixtures and do not need Ratchet or Cypher:
 ./verify.sh test_gold_report.py test_pipeline.py test_pipeline_load.py
 ```
 
-The [GitHub Actions workflow](../.github/workflows/verify.yml) runs the finite
-Kafka-to-Gold check on a standard Linux runner. Use the full local suite for
-the focused recovery, boundary, and load checks.
+The [GitHub Actions workflow](../.github/workflows/verify.yml) runs every
+synthetic check on standard Linux runners, split into four parallel jobs.
 
 The default campaign includes Bronze, event Silver, its recovery/poison-record
 cases, window metrics, Gold, the Kafka pipeline and load checks, and historical

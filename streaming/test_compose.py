@@ -163,6 +163,13 @@ def test_recovery_can_start_from_the_oldest_event():
     assert ignored.returncode == 0
 
 
+def test_ci_runs_every_synthetic_check_once():
+    runner = (ROOT / "verify.sh").read_text()
+    checks = runner.split('synthetic_checks="', 1)[1].split('"', 1)[0].replace("\\", " ").split()
+    workflow = (ROOT / ".github/workflows/verify.yml").read_text().split()
+    assert {check: workflow.count(check) for check in checks} == dict.fromkeys(checks, 1)
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -197,5 +204,6 @@ if __name__ == "__main__":
     test_container_logs_are_bounded()
     test_broker_address_comes_from_the_environment()
     test_recovery_can_start_from_the_oldest_event()
+    test_ci_runs_every_synthetic_check_once()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")
