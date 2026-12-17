@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 
 from pyspark.sql import Row, SparkSession
 
-from silver_aggregate import aggregate_events, main, parse_and_validate
+from silver_aggregate import aggregate_events, invalid_report, main, parse_and_validate
 
 
 def spark_session():
@@ -98,6 +98,19 @@ def test_parse_and_validate_rejects_missing_event_version():
             )
         ).select("valid", "validation_error").first()
         assert row.asDict() == {"valid": False, "validation_error": "unsupported_event_version"}
+    finally:
+        spark.stop()
+
+
+def test_invalid_report_locates_the_event_without_its_content():
+    spark = spark_session()
+    try:
+        private = event("private-id", "UNKNOWN", "2026-09-15T10:01:00Z", "private-holder")
+        rows = invalid_report(parse_and_validate(bronze_rows(spark, [private]))).collect()
+        assert [row.asDict() for row in rows] == [{
+            "topic": "reservation.events.v1", "partition": 0, "offset": 0,
+            "validation_error": "unsupported_event_type",
+        }]
     finally:
         spark.stop()
 
@@ -207,6 +220,7 @@ if __name__ == "__main__":
         test_parse_and_validate_accepts_rejected_without_hold_id,
         test_parse_and_validate_marks_invalid_json,
         test_parse_and_validate_rejects_missing_event_version,
+        test_invalid_report_locates_the_event_without_its_content,
         test_aggregate_excludes_invalid_rows,
         test_aggregate_counts_events_and_distinct_users_in_exact_tumbling_windows,
         test_aggregate_deduplicates_event_id_before_counting,
