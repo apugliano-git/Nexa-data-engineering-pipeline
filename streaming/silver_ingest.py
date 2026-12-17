@@ -468,6 +468,17 @@ def _delta_table_exists(spark, path):
     return DeltaTable.isDeltaTable(spark, path)
 
 
+def wait_for_delta_table(spark, path):
+    """Wait until another service commits the table."""
+    from delta.tables import DeltaTable
+
+    while not DeltaTable.isDeltaTable(spark, path):
+        logger.warning("Waiting for a committed Delta table at %s", path)
+        time.sleep(1)
+        # Delta caches a log directory without commits as "no table" and never looks again.
+        spark._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+
+
 def _quarantine_columns(df, reason_column):
     from pyspark.sql.functions import col, concat_ws
 
@@ -645,9 +656,7 @@ def main():
     spark.sparkContext.setLogLevel("WARN")
     query = None
     try:
-        while not _delta_table_exists(spark, BRONZE_PATH):
-            logger.warning("Waiting for a committed Bronze Delta table at %s", BRONZE_PATH)
-            time.sleep(1)
+        wait_for_delta_table(spark, BRONZE_PATH)
         query = start_event_silver_query(spark)
         query.awaitTermination()
     except Exception:
