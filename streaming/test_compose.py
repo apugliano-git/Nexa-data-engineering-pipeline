@@ -113,6 +113,27 @@ def test_data_belongs_to_the_host_user_and_is_private():
             assert stat.st_mode & 0o777 == 0o750, (path, oct(stat.st_mode))
 
 
+def test_services_have_only_the_access_they_need():
+    services = compose_config()["services"]
+    for name, service in services.items():
+        assert service["cap_drop"] == ["ALL"], name
+        assert service["security_opt"] == ["no-new-privileges:true"], name
+        if name != "spark-bronze-init":
+            assert not service.get("cap_add"), name
+            assert int(service["mem_limit"]) == 3 * 1024**3, name
+    # The initializer changes ownership and modes, nothing else.
+    assert sorted(services["spark-bronze-init"]["cap_add"]) == ["CHOWN", "DAC_OVERRIDE", "FOWNER"]
+
+    def read_only(name):
+        return {m["target"].removeprefix("/opt/nexa/data/") for m in services[name]["volumes"]
+                if m["target"].startswith("/opt/nexa/data/") and m.get("read_only")}
+
+    # A consumer cannot alter the table that it reads.
+    assert read_only("spark-silver-events") == {"bronze"}
+    assert read_only("spark-silver") == {"bronze"}
+    assert read_only("spark-window-metrics") == {"bronze", "silver_events", "quarantine_events"}
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -143,5 +164,6 @@ if __name__ == "__main__":
     test_long_running_jobs_restart_by_themselves()
     test_checks_measure_the_settings_that_services_use()
     test_data_belongs_to_the_host_user_and_is_private()
+    test_services_have_only_the_access_they_need()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")

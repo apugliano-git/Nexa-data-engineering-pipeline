@@ -1,6 +1,13 @@
 # Spark settings live in streaming/spark-defaults.conf, shared with verify.sh.
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 x-spark: &spark
+  <<: *hardening
   image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+  # The load check peaks near 2 GiB with all three jobs in one container.
+  mem_limit: 3g
   # Run as the host user, so data/ stays readable without sudo. See .env.example.
   user: "${NEXA_UID:-1000}:${NEXA_GID:-1000}"
   configs:
@@ -27,6 +34,22 @@ x-mounts:
     type: bind
     source: ./data
     target: /opt/nexa/data
+  # Mounted over the writable data/ so a job cannot alter its inputs.
+  - &bronze-input
+    type: bind
+    source: ./data/bronze
+    target: /opt/nexa/data/bronze
+    read_only: true
+  - &silver-input
+    type: bind
+    source: ./data/silver_events
+    target: /opt/nexa/data/silver_events
+    read_only: true
+  - &quarantine-input
+    type: bind
+    source: ./data/quarantine_events
+    target: /opt/nexa/data/quarantine_events
+    read_only: true
 
 services:
   spark-smoke-test:
@@ -75,6 +98,7 @@ services:
     volumes:
       - *spark-conf
       - *data
+      - *bronze-input
       - type: bind
         source: ./streaming/silver_aggregate.py
         target: /opt/spark/work-dir/silver_aggregate.py
@@ -92,6 +116,7 @@ services:
     volumes:
       - *spark-conf
       - *data
+      - *bronze-input
       - type: bind
         source: ./streaming/silver_ingest.py
         target: /opt/spark/work-dir/silver_ingest.py
@@ -115,6 +140,9 @@ services:
     volumes:
       - *spark-conf
       - *data
+      - *bronze-input
+      - *silver-input
+      - *quarantine-input
       - type: bind
         source: ./streaming/window_metrics.py
         target: /opt/spark/work-dir/window_metrics.py
@@ -143,6 +171,8 @@ services:
           create_host_path: false
 
   spark-bronze-init:
+    <<: *hardening
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
     network_mode: none
     user: "0:0"
