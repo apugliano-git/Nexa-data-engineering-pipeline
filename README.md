@@ -52,7 +52,7 @@ synthetic check needs no Ratchet checkout, credentials, or cloud account. Run
 | Stage | Design choice | Verification |
 | --- | --- | --- |
 | [Bronze](streaming/bronze_ingest.py) | Preserve each publication and its Kafka coordinates so source duplicates remain traceable. | [Bronze tests](streaming/test_bronze_ingest.py) |
-| [Event Silver](streaming/silver_ingest.py) | Retain the first accepted content for an event ID. Keep conflicts in quarantine and make retries converge even if Silver commits first. | [Silver recovery tests](streaming/test_silver_ingest_stream.py) |
+| [Event Silver](streaming/silver_ingest.py) | Retain the first accepted content for an event ID. Keep conflicts and future-dated events in quarantine, and make retries converge even if Silver commits first. | [Silver recovery tests](streaming/test_silver_ingest_stream.py) |
 | [Window metrics](streaming/window_metrics.py) | Persist a live-only Silver boundary and finalize resource windows using event time and a five-minute watermark. | [Window recovery and lateness tests](streaming/test_window_metrics_stream.py) |
 | [SQL report](streaming/gold_report.py) | Read the committed metrics and compare the pressure threshold with exact integer counts. | [Gold threshold tests](streaming/test_gold_report.py) |
 

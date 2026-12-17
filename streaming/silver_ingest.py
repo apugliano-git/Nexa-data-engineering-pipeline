@@ -434,6 +434,27 @@ def validate_bronze_df(bronze_df):
     }).drop("_source_key", "_source_value", "_source_timestamp")
 
 
+def _utc_now():
+    return datetime.now(UTC)
+
+
+def quarantine_future_events(validated):
+    """Mark events dated over five minutes ahead of the real clock as invalid.
+
+    A producer with a wrong clock also sets Kafka's timestamp, so validate_publication
+    cannot see the error. One such event would advance the metrics watermark and make
+    every correct event late.
+    """
+    from pyspark.sql.functions import col, lit, when
+
+    ahead = col("valid") & (col("occurredAt") > lit(_utc_now() + MAX_OCCURRED_AT_AHEAD))
+    return validated.withColumns({
+        "valid": col("valid") & ~ahead,
+        "validation_error": when(ahead, lit("occurred_at_in_future"))
+        .otherwise(col("validation_error")),
+    })
+
+
 def assert_committed_delta_source(spark, path):
     from delta.tables import DeltaTable
 
@@ -496,7 +517,7 @@ def process_batch(batch_df, batch_id, silver_path, quarantine_path):
         row_number,
     )
 
-    validated = validate_bronze_df(batch_df).cache()
+    validated = quarantine_future_events(validate_bronze_df(batch_df)).cache()
     silver_output = None
     quarantine_output = None
     try:

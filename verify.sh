@@ -5,7 +5,7 @@ project_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 synthetic_checks="test_silver_ingest.py test_bronze_ingest.py test_silver_ingest_stream.py \
 test_window_metrics.py test_window_metrics_stream.py test_gold_report.py \
 test_pipeline.py test_pipeline_load.py test_topic_recreated.py test_silver_aggregate.py \
-test_silver_stream.py"
+test_silver_stream.py test_keystone_contract.py"
 
 if [ "$#" -eq 0 ]; then
     set -- $synthetic_checks

@@ -193,7 +193,12 @@ form. For values near the start of year 1, cast timestamps to text in Spark
 before collecting them into Python. PySpark can fail when converting those
 values to naive Python datetimes. Events over five minutes ahead of their
 persisted Kafka timestamp are
-quarantined. Processing wall-clock time is not the validation reference.
+quarantined. A producer with a wrong clock can shift both values, so Silver also
+quarantines events dated over five minutes ahead of the Nexa host's clock, with the
+reason `occurred_at_in_future`. One accepted future event would advance the metrics
+watermark and make every correct event late. Keep the host clock synchronized: a
+clock that runs more than five minutes slow quarantines correct events. A batch
+retried after a partial write uses the time of the retry.
 
 Silver retains one accepted event per `eventId` across all retained Silver data.
 Existing accepted content wins. New candidates use Kafka timestamp, topic,
