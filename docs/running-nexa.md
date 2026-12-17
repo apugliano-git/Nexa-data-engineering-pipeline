@@ -150,6 +150,26 @@ docker compose stop spark-bronze spark-silver-events spark-window-metrics
 docker compose up -d spark-bronze spark-silver-events spark-window-metrics
 ```
 
+### Recover from a recreated topic
+
+A recreated Kafka topic, or a broker that lost its storage, starts again at offset 0.
+The saved offsets then name other events. Before it opens the stream, Bronze compares
+the last event that it saved from each partition with Kafka. If they differ, Bronze
+stops with `Kafka topic ... was recreated` and repeats that message on each restart.
+Nothing is skipped meanwhile. Start again with separate data:
+
+```bash
+docker compose down
+mv data data-before-topic-change
+NEXA_STARTING_OFFSETS=earliest docker compose up -d spark-bronze spark-silver-events spark-window-metrics
+```
+
+`earliest` applies only to a new Bronze checkpoint, and reads what the new topic
+already holds. The old tables stay in the moved directory, which Git ignores. Window
+metrics begin after the first Silver commit, so they can omit the first replayed
+events. The comparison runs at startup. It cannot compare an event that Kafka's
+retention or compaction already removed.
+
 **Bronze** preserves one raw row per Kafka publication, including `key`, `value`,
 `topic`, `partition`, `offset`, and Kafka `timestamp`. Producer duplicates remain
 as separate evidence. Native Delta streaming commit semantics cover replay with

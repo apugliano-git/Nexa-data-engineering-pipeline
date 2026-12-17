@@ -151,6 +151,18 @@ def test_broker_address_comes_from_the_environment():
     assert f'os.environ.get("{name}", "redpanda:29092")' in source
 
 
+def test_recovery_can_start_from_the_oldest_event():
+    name = "NEXA_STARTING_OFFSETS"
+    for value, expected in (("", "latest"), ("earliest", "earliest")):
+        bronze = compose_config(**{name: value})["services"]["spark-bronze"]
+        assert bronze["environment"][name] == expected
+    # The recovery guide moves the old tables aside. They hold raw events.
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", "data-before-topic-change/"], cwd=ROOT, check=False
+    )
+    assert ignored.returncode == 0
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -184,5 +196,6 @@ if __name__ == "__main__":
     test_services_have_only_the_access_they_need()
     test_container_logs_are_bounded()
     test_broker_address_comes_from_the_environment()
+    test_recovery_can_start_from_the_oldest_event()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")

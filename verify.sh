@@ -4,7 +4,8 @@ set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 synthetic_checks="test_silver_ingest.py test_bronze_ingest.py test_silver_ingest_stream.py \
 test_window_metrics.py test_window_metrics_stream.py test_gold_report.py \
-test_pipeline.py test_pipeline_load.py test_silver_aggregate.py test_silver_stream.py"
+test_pipeline.py test_pipeline_load.py test_topic_recreated.py test_silver_aggregate.py \
+test_silver_stream.py"
 
 if [ "$#" -eq 0 ]; then
     set -- $synthetic_checks
@@ -70,7 +71,7 @@ docker exec "$broker" rpk topic create reservation.events.v1 --partitions 3 --re
 for test in "$@"; do
     set --
     case "$test" in
-        test_pipeline.py|test_pipeline_load.py) set -- nexa-verification-broker:9092 ;;
+        test_pipeline.py|test_pipeline_load.py|test_topic_recreated.py) set -- nexa-verification-broker:9092 ;;
     esac
     printf 'RUN %s\n' "$test"
     if timeout --kill-after=15s 900s docker run --rm --name "$spark_container" \

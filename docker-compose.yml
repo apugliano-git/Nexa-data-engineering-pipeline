@@ -76,6 +76,7 @@ services:
     <<: *spark-job
     environment:
       NEXA_KAFKA_BROKER: ${NEXA_KAFKA_BROKER:-redpanda:29092}
+      NEXA_STARTING_OFFSETS: ${NEXA_STARTING_OFFSETS:-latest}
     command:
       - /opt/spark/bin/spark-submit
       - --packages
