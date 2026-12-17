@@ -2,25 +2,29 @@ from pyspark.sql import DataFrame, SparkSession
 
 
 WINDOW_METRICS_PATH = "/opt/nexa/data/gold/windows"
+# These values define availability_pressure_v1. A different rule needs a new rule_id,
+# so they are constants and not environment variables.
+MIN_ATTEMPTS = 20
+MIN_REJECTION_PERCENT = 50
 
 
 def read_report(spark: SparkSession, metrics_path: str = WINDOW_METRICS_PATH) -> DataFrame:
     spark.read.format("delta").load(metrics_path).createOrReplaceTempView(
         "nexa_window_metrics"
     )
-    return spark.sql("""
+    return spark.sql(f"""
         SELECT *,
             'availability_pressure_v1' AS rule_id,
-            20 AS min_attempts,
-            CAST(0.5 AS DOUBLE) AS min_rejection_rate,
+            {MIN_ATTEMPTS} AS min_attempts,
+            CAST({MIN_REJECTION_PERCENT / 100} AS DOUBLE) AS min_rejection_rate,
             CASE WHEN attempt_count > 0
                 THEN CAST(rejected_count AS DOUBLE) / attempt_count
                 ELSE CAST(NULL AS DOUBLE)
             END AS rejection_rate,
-            -- Compare the fixed 50% threshold exactly, even at signed-long limits.
-            attempt_count >= 20
-                AND CAST(rejected_count AS DECIMAL(20, 0)) * 2
-                    >= CAST(attempt_count AS DECIMAL(20, 0))
+            -- Compare the percentage exactly, even at signed-long limits.
+            attempt_count >= {MIN_ATTEMPTS}
+                AND CAST(rejected_count AS DECIMAL(20, 0)) * 100
+                    >= CAST(attempt_count AS DECIMAL(20, 0)) * {MIN_REJECTION_PERCENT}
                 AS availability_pressure
         FROM nexa_window_metrics
     """)
