@@ -8,29 +8,56 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def test_compose_runtime():
-    config = json.loads(subprocess.check_output(
-        ["docker", "compose", "--profile", "*", "config", "--format", "json"], text=True
+ROOT = Path(__file__).resolve().parents[1]
+SPARK_CONF_TARGET = "/opt/spark/conf/spark-defaults.conf"
+JOBS = ("spark-bronze", "spark-silver", "spark-silver-events", "spark-window-metrics")
+
+
+def compose_config(**overrides):
+    return json.loads(subprocess.check_output(
+        ["docker", "compose", "--profile", "*", "config", "--format", "json"],
+        text=True, cwd=ROOT, env={**os.environ, **overrides},
     ))
-    services = config["services"]
+
+
+def spark_defaults():
+    lines = (ROOT / "streaming/spark-defaults.conf").read_text().splitlines()
+    return dict(line.split(None, 1) for line in lines if line and not line.startswith("#"))
+
+
+def test_compose_runtime():
+    services = compose_config()["services"]
     assert services["spark-bronze-init"]["network_mode"] == "none"
     assert services["spark-silver"]["profiles"] == ["legacy"]
     assert services["spark-smoke-test"]["profiles"] == ["test"]
     for name, service in services.items():
-        if name == "spark-bronze-init":
-            continue
-        command = " ".join(service["command"])
-        assert "spark.ui.enabled=false" in command, name
-        assert "spark.driver.bindAddress=127.0.0.1" in command, name
-        assert "spark.driver.host=127.0.0.1" in command, name
         assert not service.get("ports"), name
-        if name in ("spark-bronze", "spark-silver", "spark-silver-events", "spark-window-metrics"):
-            assert "spark.sql.parquet.int96RebaseModeInWrite=CORRECTED" in command, name
     report_mounts = services["spark-gold-report"]["volumes"]
     assert all(mount["read_only"] for mount in report_mounts)
     metrics = next(mount for mount in report_mounts if mount["target"].endswith("/windows"))
     # Older Compose versions omit false bind options from the rendered JSON.
     assert metrics["bind"].get("create_host_path", False) is False
+
+
+def test_spark_settings_have_one_source():
+    defaults = spark_defaults()
+    assert defaults["spark.master"] == "local[2]"
+    assert defaults["spark.ui.enabled"] == "false"
+    assert defaults["spark.driver.bindAddress"] == "127.0.0.1"
+    assert defaults["spark.driver.host"] == "127.0.0.1"
+    assert defaults["spark.sql.parquet.int96RebaseModeInWrite"] == "CORRECTED"
+    for name, service in compose_config()["services"].items():
+        if name == "spark-bronze-init":
+            continue
+        command = " ".join(service["command"])
+        assert "--conf" not in command, name
+        # The shared settings name Delta classes, so every service must load them.
+        assert "io.delta:delta-spark_2.12:3.3.0" in command, name
+        mount = next(m for m in service["volumes"] if m["target"] == SPARK_CONF_TARGET)
+        assert mount["read_only"] and mount["source"].endswith("/streaming/spark-defaults.conf"), name
+    # The checks must run with the settings that the services use.
+    runner = (ROOT / "verify.sh").read_text()
+    assert SPARK_CONF_TARGET in runner and "--conf" not in runner
 
 
 def test_verification_rejects_unsupported_checks_before_setup():
@@ -59,5 +86,6 @@ def test_verification_rejects_unsupported_checks_before_setup():
 
 if __name__ == "__main__":
     test_compose_runtime()
+    test_spark_settings_have_one_source()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")

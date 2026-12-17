@@ -72,17 +72,12 @@ for test in "$@"; do
     printf 'RUN %s\n' "$test"
     if timeout --kill-after=15s 900s docker run --rm --name "$spark_container" \
         --network "$run_name" --cpus 2 --memory 3g \
-        -v "$project_dir/streaming:/workspace/streaming:ro" -v "$ivy_volume:/tmp/.ivy2" "$image" \
-        /opt/spark/bin/spark-submit --master 'local[2]' \
+        -v "$project_dir/streaming:/workspace/streaming:ro" -v "$ivy_volume:/tmp/.ivy2" \
+        -v "$project_dir/streaming/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro" "$image" \
+        /opt/spark/bin/spark-submit \
         --driver-java-options=-XX:ActiveProcessorCount=2 \
         --py-files /workspace/streaming/silver_ingest.py \
         --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8,io.delta:delta-spark_2.12:3.3.0 \
-        --conf spark.jars.ivy=/tmp/.ivy2 --conf spark.ui.enabled=false \
-        --conf spark.sql.parquet.int96RebaseModeInWrite=CORRECTED \
-        --conf spark.driver.bindAddress=127.0.0.1 --conf spark.driver.host=127.0.0.1 \
-        --conf spark.databricks.delta.snapshotPartitions=2 \
-        --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
-        --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog \
         "/workspace/streaming/$test" "$@" >"$run_dir/$test.log" 2>&1; then
         success=$(sed -n '/^NEXA_.*_OK/p' "$run_dir/$test.log" | tail -n 1)
         if [ -z "$success" ]; then
