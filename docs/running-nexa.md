@@ -12,7 +12,8 @@
   printf 'NEXA_UID=%s\nNEXA_GID=%s\n' "$(id -u)" "$(id -g)" > .env
   ```
 
-- Redpanda reachable as `redpanda:29092` on `ecosistema-network`.
+- Redpanda reachable as `redpanda:29092` on `ecosistema-network`. Set
+  `NEXA_KAFKA_BROKER` in `.env` for another address.
 - Ratchet publishes to `reservation.events.v1`, with `resourceId` as the key.
 
 The pinned stack is Spark 3.5.8, Scala 2.12, Java 17, Python 3.10, Delta Lake

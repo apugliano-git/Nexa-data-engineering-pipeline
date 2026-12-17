@@ -74,6 +74,8 @@ services:
 
   spark-bronze:
     <<: *spark-job
+    environment:
+      NEXA_KAFKA_BROKER: ${NEXA_KAFKA_BROKER:-redpanda:29092}
     command:
       - /opt/spark/bin/spark-submit
       - --packages

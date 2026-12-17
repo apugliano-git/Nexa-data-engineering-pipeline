@@ -1,10 +1,11 @@
 import logging
+import os
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.functions import col
 
 
-BROKER = "redpanda:29092"
+BROKER = os.environ.get("NEXA_KAFKA_BROKER", "redpanda:29092")
 TOPIC = "reservation.events.v1"
 BRONZE_PATH = "/opt/nexa/data/bronze"
 CHECKPOINT_PATH = "/opt/nexa/data/checkpoint/bronze"

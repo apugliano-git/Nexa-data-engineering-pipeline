@@ -141,6 +141,16 @@ def test_container_logs_are_bounded():
         assert logging["options"] == {"max-size": "10m", "max-file": "3"}, name
 
 
+def test_broker_address_comes_from_the_environment():
+    name = "NEXA_KAFKA_BROKER"
+    default = compose_config(**{name: ""})["services"]["spark-bronze"]["environment"]
+    assert default[name] == "redpanda:29092"
+    changed = compose_config(**{name: "other:9092"})["services"]["spark-bronze"]["environment"]
+    assert changed[name] == "other:9092"
+    source = (ROOT / "streaming/bronze_ingest.py").read_text()
+    assert f'os.environ.get("{name}", "redpanda:29092")' in source
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -173,5 +183,6 @@ if __name__ == "__main__":
     test_data_belongs_to_the_host_user_and_is_private()
     test_services_have_only_the_access_they_need()
     test_container_logs_are_bounded()
+    test_broker_address_comes_from_the_environment()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")
