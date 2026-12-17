@@ -12,6 +12,12 @@ The pinned stack is Spark 3.5.8, Scala 2.12, Java 17, Python 3.10, Delta Lake
 3.3.0, and the Spark Kafka connector 3.5.8, using `local[2]`. Maven dependencies
 are resolved at startup and cached inside each container under `/tmp/.ivy2`.
 
+Spark settings live in
+[`streaming/spark-defaults.conf`](../streaming/spark-defaults.conf). Compose and
+`verify.sh` both mount that file, so the checks measure the operational settings.
+It uses two shuffle partitions for two cores. A window-metrics checkpoint created
+with another value keeps that value.
+
 Nexa consumes Ratchet's topic independently. The internal pipeline reads Kafka
 and Delta. The synthetic checks below create their own broker and data. Docker
 needs access to the local daemon and network access to container registries and

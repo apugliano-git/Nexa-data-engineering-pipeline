@@ -68,6 +68,15 @@ def test_long_running_jobs_restart_by_themselves():
         assert service.get("restart") == expected, name
 
 
+def test_checks_measure_the_settings_that_services_use():
+    defaults = spark_defaults()
+    assert defaults["spark.sql.shuffle.partitions"] == "2"
+    assert defaults["spark.databricks.delta.snapshotPartitions"] == "2"
+    for name in ("test_pipeline.py", "test_pipeline_load.py"):
+        source = (ROOT / "streaming" / name).read_text()
+        assert "shuffle.partitions" not in source, name
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -96,5 +105,6 @@ if __name__ == "__main__":
     test_compose_runtime()
     test_spark_settings_have_one_source()
     test_long_running_jobs_restart_by_themselves()
+    test_checks_measure_the_settings_that_services_use()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")
