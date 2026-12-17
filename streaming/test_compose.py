@@ -170,6 +170,14 @@ def test_ci_runs_every_synthetic_check_once():
     assert {check: workflow.count(check) for check in checks} == dict.fromkeys(checks, 1)
 
 
+def test_recovery_guide_covers_expired_events():
+    guide = (ROOT / "docs/running-nexa.md").read_text()
+    section = guide.split("### Recover from a recreated topic", 1)[1].split("\n**Bronze**", 1)[0]
+    # Text from Spark's error, so a reader can find this section by searching for it.
+    assert "Some data may have been lost" in section
+    assert "recreated topic" in (ROOT / "README.md").read_text()
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -205,5 +213,6 @@ if __name__ == "__main__":
     test_broker_address_comes_from_the_environment()
     test_recovery_can_start_from_the_oldest_event()
     test_ci_runs_every_synthetic_check_once()
+    test_recovery_guide_covers_expired_events()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")

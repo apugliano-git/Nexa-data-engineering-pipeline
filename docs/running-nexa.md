@@ -83,9 +83,9 @@ otherwise, so you can read `data/` without `sudo`. The one-shot initializer give
 takes over files that earlier releases left with UID `185`. It runs as root
 because only root can change ownership, and it has no network. Spark UI
 is disabled and driver sockets bind to container loopback for `local[2]`.
-Each container drops every Linux capability, cannot gain privileges, and is
-limited to 3 GiB of memory and 30 MB of logs. The initializer keeps only the three capabilities that changing
-ownership needs. Silver and window metrics mount their input tables read-only.
+Each container drops every Linux capability, cannot gain privileges, and is limited
+to 3 GiB of memory and 30 MB of logs. The initializer keeps only the three
+capabilities that changing ownership needs. Silver and window metrics mount their input tables read-only.
 The streaming services restart by themselves after a failure, a host reboot, or a
 broker outage, and continue from their checkpoints. `docker compose stop` keeps
 them stopped. A service that keeps restarting has a persistent error, so read its
@@ -150,13 +150,19 @@ docker compose stop spark-bronze spark-silver-events spark-window-metrics
 docker compose up -d spark-bronze spark-silver-events spark-window-metrics
 ```
 
-### Recover from a recreated topic
+### Recover from a recreated topic or expired events
 
 A recreated Kafka topic, or a broker that lost its storage, starts again at offset 0.
 The saved offsets then name other events. Before it opens the stream, Bronze compares
 the last event that it saved from each partition with Kafka. If they differ, Bronze
 stops with `Kafka topic ... was recreated` and repeats that message on each restart.
-Nothing is skipped meanwhile. Start again with separate data:
+Nothing is skipped meanwhile.
+
+If Bronze was down for longer than Kafka keeps events, Spark stops with
+`Some data may have been lost`. Kafka has already deleted the events between the saved
+offset and its oldest one, so a restart cannot recover them.
+
+In both cases, start again with separate data:
 
 ```bash
 docker compose down
@@ -246,8 +252,8 @@ own three-partition broker, network, and temporary Ivy cache volume. It publishe
 no host ports, mounts only `streaming/` read-only, gives each Spark check two CPUs and 3 GiB,
 and removes its containers/network/cache on exit. Each check has a 15-minute
 process deadline with a 15-second kill grace period. Diagnostic logs remain in
-the printed `/tmp/nexa-verification.*` directory. The Spark
-checks run with your UID and GID, like the Compose services.
+the printed `/tmp/nexa-verification.*` directory. The Spark checks run with your UID
+and GID, like the Compose services.
 
 For a shorter check, select tests from the synthetic suite by basename. The finite pipeline and load checks
 use synthetic fixtures and do not need Ratchet or Cypher:
