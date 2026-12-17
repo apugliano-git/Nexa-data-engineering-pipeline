@@ -30,7 +30,7 @@ ivy_volume="$run_name-ivy"
 image=apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
 
 cleanup() {
-    docker rm -f "$spark_container" "$broker" >/dev/null 2>&1 || true
+    docker rm -fv "$spark_container" "$broker" >/dev/null 2>&1 || true
     docker network rm "$run_name" >/dev/null 2>&1 || true
     docker volume rm "$ivy_volume" >/dev/null 2>&1 || true
 }

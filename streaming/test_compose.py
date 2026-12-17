@@ -178,6 +178,28 @@ def test_recovery_guide_covers_expired_events():
     assert "recreated topic" in (ROOT / "README.md").read_text()
 
 
+def test_verification_removes_the_broker_volume():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        shutil.copy(ROOT / "verify.sh", root)
+        (root / "streaming").mkdir()
+        (root / "streaming/test_compose.py").touch()
+        (root / "streaming/test_pipeline.py").touch()
+        docker = root / "docker"
+        docker.write_text('#!/bin/sh\necho "$*" >> "${0%/*}/calls"\n')
+        docker.chmod(0o755)
+        env = {**os.environ, "PATH": directory + os.pathsep + os.environ.get("PATH", os.defpath)}
+        result = subprocess.run(
+            ["sh", str(root / "verify.sh"), "test_pipeline.py"],
+            capture_output=True, text=True, check=False, env=env,
+        )
+        logs = result.stdout.split("Verification logs: ", 1)[1].splitlines()[0]
+        shutil.rmtree(logs)
+        # The broker image declares a volume. Without -v, Docker keeps it after each run.
+        removals = [c.split() for c in (root / "calls").read_text().splitlines() if c.startswith("rm ")]
+        assert removals and all("v" in call[1] for call in removals), removals
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -214,5 +236,6 @@ if __name__ == "__main__":
     test_recovery_can_start_from_the_oldest_event()
     test_ci_runs_every_synthetic_check_once()
     test_recovery_guide_covers_expired_events()
+    test_verification_removes_the_broker_volume()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")
