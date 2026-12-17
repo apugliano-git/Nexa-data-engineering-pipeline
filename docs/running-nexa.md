@@ -66,6 +66,10 @@ offsets. Existing checkpoints restore their saved progress.
 The one-shot initializer prepares local storage for UID/GID `185`. The Spark
 services run as the image's non-root user. The initializer has no network. Spark UI
 is disabled and driver sockets bind to container loopback for `local[2]`.
+The streaming services restart by themselves after a failure, a host reboot, or a
+broker outage, and continue from their checkpoints. `docker compose stop` keeps
+them stopped. A service that keeps restarting has a persistent error, so read its
+logs.
 Existing tables and checkpoints are preserved. Silver waits for committed Bronze,
 and metrics wait for event Silver and their saved live-only starting version.
 

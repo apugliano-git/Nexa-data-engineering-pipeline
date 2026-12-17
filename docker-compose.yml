@@ -6,6 +6,8 @@ x-spark: &spark
 
 x-spark-job: &spark-job
   <<: *spark
+  # Survive broker outages, host sleep and reboots. Checkpoints resume the work.
+  restart: unless-stopped
   depends_on: &after-init
     spark-bronze-init:
       condition: service_completed_successfully

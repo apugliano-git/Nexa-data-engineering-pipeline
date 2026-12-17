@@ -60,6 +60,14 @@ def test_spark_settings_have_one_source():
     assert SPARK_CONF_TARGET in runner and "--conf" not in runner
 
 
+def test_long_running_jobs_restart_by_themselves():
+    services = compose_config()["services"]
+    for name, service in services.items():
+        # Finite commands must end. Restarting them would repeat the work forever.
+        expected = "unless-stopped" if name in JOBS else None
+        assert service.get("restart") == expected, name
+
+
 def test_verification_rejects_unsupported_checks_before_setup():
     runner = Path(__file__).resolve().parents[1] / "verify.sh"
     with TemporaryDirectory() as directory:
@@ -87,5 +95,6 @@ def test_verification_rejects_unsupported_checks_before_setup():
 if __name__ == "__main__":
     test_compose_runtime()
     test_spark_settings_have_one_source()
+    test_long_running_jobs_restart_by_themselves()
     test_verification_rejects_unsupported_checks_before_setup()
     print("NEXA_COMPOSE_RUNTIME_TEST_OK")
